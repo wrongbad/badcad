@@ -287,6 +287,18 @@ Solid(x 0..40, y 0..30, z 0..20, volume 10382.3, 2572 triangles)
 Solid(x 0..40, y 0..30, z 0..20, volume 10319.6, 2576 triangles)
 ```
 
+# tests
+
+from a checkout:
+
+```bash
+python -m pip install -e ".[test]"
+python -m pytest
+python -m pytest tests/test_fillets.py -k chamfer
+```
+
+tests for optional features skip when their dependencies are missing. install `.[test,all,opencascade]` to exercise both engines and the optional features.
+
 # credits
 
 - [manifold](https://github.com/elalish/manifold) - constructive solid geometry

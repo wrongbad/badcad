@@ -1,31 +1,13 @@
-"""Run with pytest, or as `python tests/test_fillets.py [part of a name]`"""
-import os, sys
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 import numpy as np
-from badcad import *
-from badcad import fillets, names
-try: import pytest
-except ImportError: pytest = None
+import pytest
 
+from badcad import (
+    Manifold, NameNotFound, Solid, circle, conic, cube, cylinder, fillets,
+    get_circular_segments, names, polygon, sphere, square, sweep,
+)
 
-def todo(reason):
-    """A test that should pass one day. It counts as a failure once it does, so that this mark is taken off"""
-    def mark(test):
-        test.todo = reason
-        return pytest.mark.xfail(reason=reason, strict=True)(test) if pytest else test
-    return mark
+from .fillet_helpers import ball_fits, volume
 
-def raises(kind, fn, *texts):
-    try:
-        fn()
-    except kind as e:
-        for t in texts:
-            assert t in str(e), f'{t!r} is not in: {e}'
-        return
-    raise AssertionError(f'no {kind.__name__}')
-
-def volume(solid):
-    return solid.manifold.volume()
 
 def shape(solid):
     """pieces, and tunnels through them"""
@@ -93,18 +75,6 @@ def coarse(a, b, h, r, n):
     back = np.interp((np.arange(4000) + .5)/4000*r, r*(1 - np.cos(t)), r*(1 - np.sin(t)))
     area = lambda x: (a + 2*x)*(b + 2*x) - (4 - 2*n*np.sin(np.pi/2/n))*(r + x)**2
     return float(sum(area(x) + area(-x) for x in back))*r/4000 + (h - 2*r)*area(0)
-
-def ball_fits(part, new, r):
-    """How much of the new surface does not have a ball of radius r on it that only just touches the part"""
-    corners = lambda s: s.verts[s.tris]
-    old, now = (names.Surfaces(x.manifold, x.names) for x in (part, new))
-    old, tris, n = corners(old), corners(now), now.normals
-    area = np.linalg.norm(np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]), axis=1)
-    away = lambda x: fillets._nearest(old, x)[0].min()
-    sign = 1 if volume(new) > volume(part) else -1
-    fresh = [i for i in np.flatnonzero(area > 1e-4*r*r) if away(tris[i].mean(0)) > 1e-3*r]
-    bad = [i for i in fresh if abs(away(tris[i].mean(0) + sign*r*n[i]) - r) > .05*r]
-    return area[bad].sum()/area[fresh].sum()
 
 def outline(points, h):
     """A post with this outline"""
@@ -397,7 +367,7 @@ def test_fillets_that_just_touch():
     for box in cube(40, 30, 20), cube(30, 20, 20):
         for fn in (16, 32, 64): rounded(box, box.faces.sharp(), 10, fn=fn)
 
-@todo('a tunnel far too small to see is left when a cube turns into a ball')
+@pytest.mark.xfail(strict=True, reason='a tunnel far too small to see is left when a cube turns into a ball')
 def test_cube_to_ball():
     box = cube(20, 20, 20)
     rounded(box, box.faces.sharp(), 10, fn=64)
@@ -589,7 +559,8 @@ def test_sharp_bends_or_round_faces():
     foot = plate.faces.top & post.faces.side
     for sharp in (30, 50): rounded(plate + post, foot, 2, sharp=sharp)
     box = cube(20, 20, 20)
-    raises(NameNotFound, lambda: box.fillet(box.faces.sharp(100), 2))
+    with pytest.raises(NameNotFound):
+        box.fillet(box.faces.sharp(100), 2)
 
 def test_fn():
     box = cube(20, 20, 20)
@@ -609,7 +580,7 @@ def test_the_same_at_any_size():
         if size == .01: first = added
         assert np.isclose(added, first, rtol=1e-3), (size, added, first)
 
-def test_margins_do_not_matter():
+def test_margins_do_not_matter(monkeypatch):
     """The numbers at the top of fillets.py are only for rounding errors. The shape must not depend on them"""
     def all_of_them():
         part, joint = pipes(10, 6)
@@ -623,11 +594,9 @@ def test_margins_do_not_matter():
     for name in ('ROUND', 'FINE', 'OVERLAP', 'REACH'):
         old = getattr(fillets, name)
         for times in (.5, 2):
-            try:
-                setattr(fillets, name, old*times)
+            with monkeypatch.context() as patch:
+                patch.setattr(fillets, name, old*times)
                 got = list(all_of_them())
-            finally:
-                setattr(fillets, name, old)
             assert np.allclose(got, want, rtol=1e-3), (name, times, np.subtract(got, want))
 
 
@@ -636,17 +605,15 @@ def test_margins_do_not_matter():
 def slices_of(part, query, r, how='fillet', everywhere=False):
     """The part with a fillet, and how many slices were worked out. `everywhere` has them close together all along"""
     name = 'section' if how == 'fillet' else 'flat_section'
-    section, clear, count = getattr(fillets._Job, name), fillets._Net.clear, []
+    section, count = getattr(fillets._Job, name), []
     def counted(*args):
         count.append(1)
         return section(*args)
-    try:
-        setattr(fillets._Job, name, counted)
-        if everywhere: fillets._Net.clear = lambda net, h, reach: lambda x, margin: np.zeros(len(x), bool)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(fillets._Job, name, counted)
+        if everywhere:
+            patch.setattr(fillets._Net, 'clear', lambda net, h, reach: lambda x, margin: np.zeros(len(x), bool))
         return getattr(part, how)(query, r, fn=64), len(count)
-    finally:
-        setattr(fillets._Job, name, section)
-        fillets._Net.clear = clear
 
 def test_long_edges_need_few_slices():
     """Only where something is near the edge. The result is the same as with slices all along"""
@@ -689,25 +656,36 @@ def test_names():
 
 def test_errors():
     box = cube(20, 20, 20)
-    raises(TypeError, lambda: box.fillet('top', 2), 'fillet needs a query for edges')
-    raises(ValueError, lambda: box.fillet(box.faces.top & box.faces.front, 0), 'over 0')
-    raises(ValueError, lambda: box.fillet(box.faces.top & box.faces.front, -1), 'over 0')
-    raises(NameNotFound, lambda: box.fillet(box.faces.top & box.faces.bottom, 1))
-    raises(ValueError, lambda: box.fillet(box.faces.top), 'without a size')
-    raises(ValueError, lambda: box.chamfer(box.faces.sharp() | box.faces.top @ 2), 'without a size')
-    raises(TypeError, lambda: box.chamfer(box.faces.top & box.faces.front, (2, 3)), 'one number')
+    with pytest.raises(TypeError, match='fillet needs a query for edges'):
+        box.fillet('top', 2)
+    with pytest.raises(ValueError, match='over 0'):
+        box.fillet(box.faces.top & box.faces.front, 0)
+    with pytest.raises(ValueError, match='over 0'):
+        box.fillet(box.faces.top & box.faces.front, -1)
+    with pytest.raises(NameNotFound):
+        box.fillet(box.faces.top & box.faces.bottom, 1)
+    with pytest.raises(ValueError, match='without a size'):
+        box.fillet(box.faces.top)
+    with pytest.raises(ValueError, match='without a size'):
+        box.chamfer(box.faces.sharp() | box.faces.top @ 2)
+    with pytest.raises(TypeError, match='one number'):
+        box.chamfer(box.faces.top & box.faces.front, (2, 3))
 
 def test_what_is_not_implemented():
     box = cube(20, 20, 20)
     f = box.faces
-    raises(NotImplementedError, lambda: box.fillet(f.top @ 3 & f.front @ 2), 'elliptic')
-    raises(NotImplementedError, lambda: box.fillet((f.top & f.front) @ 3 | (f.bottom & f.back) @ 2), 'one radius at a time')
+    with pytest.raises(NotImplementedError, match='elliptic'):
+        box.fillet(f.top @ 3 & f.front @ 2)
+    with pytest.raises(NotImplementedError, match='one radius at a time'):
+        box.fillet((f.top & f.front) @ 3 | (f.bottom & f.back) @ 2)
     a, b = cube(20, 20, 10), cube(20, 20, 10).move(20)
-    raises(NotImplementedError, lambda: (a + b).chamfer((a.faces.top & a.faces.front) @ 1 | (b.faces.top & b.faces.front) @ 2), 'smooth run')
+    with pytest.raises(NotImplementedError, match='smooth run'):
+        (a + b).chamfer((a.faces.top & a.faces.front) @ 1 | (b.faces.top & b.faces.front) @ 2)
     a, b = cube(40, 12, 10), cube(14, 30, 10)
     notch = lambda x, y: (a + b).chamfer((a.faces.top & a.faces.back) @ x | (b.faces.top & b.faces.right) @ y)
     assert abs(volume(a + b) - volume(notch(2, 2)) - (26 + 18)*2 - 8/3) < 1e-4
-    raises(NotImplementedError, lambda: notch(2, 3), 'turn away')
+    with pytest.raises(NotImplementedError, match='turn away'):
+        notch(2, 3)
     # one size is not refused, however it is written
     for x, y in ((f.top @ 3 & f.front @ 3, None), ((f.top & f.front) @ 3, None), (f.top @ 3 & f.front, 3), (f.top & f.front, 3)):
         assert abs(volume(box.fillet(x, y)) - volume(box.fillet(f.top & f.front, 3))) < 1e-9
@@ -722,26 +700,10 @@ def test_crumpled_faces_are_never_skipped():
     """The fillet round this joint was once lost without a word, since each end of it cut away all the rest"""
     rounded(*crumpled(2.5, 64, 64, 1), 1, 5.7, .05)
 
-@todo('a tunnel far too small to see is left between the fillet and the folds')
+@pytest.mark.xfail(strict=True, reason='a tunnel far too small to see is left between the fillet and the folds')
 def test_crumpled_faces_other_way():
     rounded(*crumpled(2.5, 64, 64, -1), 2)
 
-@todo('deep folds count as edges and break the joint into six pieces, one of which cannot be cut to shape')
+@pytest.mark.xfail(strict=True, reason='deep folds count as edges and break the joint into six pieces, one of which cannot be cut to shape')
 def test_crumpled_faces_with_deep_folds():
     rounded(*crumpled(5, 32, 24, 1.5), 2)
-
-
-if __name__ == '__main__':
-    failed = 0
-    for name, test in list(globals().items()):
-        if name.startswith('test_') and all(a in name for a in sys.argv[1:]):
-            reason = getattr(test, 'todo', None)
-            try:
-                test()
-                failed += bool(reason)
-                print('FIXED, so take off its todo' if reason else 'ok    ', name)
-            except Exception as e:
-                failed += not reason
-                print('todo  ' if reason else 'FAILED', name, reason or f'{type(e).__name__} {e}')
-    print(f'{failed} failed')
-    sys.exit(failed > 0)

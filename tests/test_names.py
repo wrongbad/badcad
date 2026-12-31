@@ -1,18 +1,11 @@
-"""Run with pytest, or as `python tests/test_names.py`"""
-import os, sys
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 import numpy as np
-from badcad import *
+import pytest
 
+from badcad import (
+    NameConflict, NameNotFound, circle, conic, cube, cylinder, difference, hull,
+    intersection, level_set, load_stl, loft, mesh, sphere, square, sweep, threads, union,
+)
 
-def raises(kind, fn, *texts):
-    try:
-        fn()
-    except kind as e:
-        for t in texts:
-            assert t in str(e), f'{t!r} is not in: {e}'
-        return
-    raise AssertionError(f'no {kind.__name__}')
 
 def names(solid):
     return ' '.join(solid.faces.names)
@@ -84,8 +77,10 @@ def test_names_survive():
             c.warp(lambda p: (p[0] + 1, p[1], p[2])), c.calculate_curvature(0, 1), 
             *(c + cube(1, 1, 1).move(9)).decompose()[:1]):
         assert names(s) == six
-    raises(ValueError, lambda: c.named('a.b'))
-    raises(ValueError, lambda: c.named(''))
+    with pytest.raises(ValueError):
+        c.named('a.b')
+    with pytest.raises(ValueError):
+        c.named('')
 
 def test_names_nest_and_copies_differ():
     c = cube(4, 4, 4)
@@ -143,7 +138,8 @@ def test_two_places_conflict():
             lambda: c + cube(4, 4, 4).named('c').move(10),   # one name, two solids
             lambda: c + c.move(10).warp_batch(lambda p: p),  
             lambda: c + c.warp_batch(lambda p: p + 10)):
-        raises(NameConflict, f, "'c'")
+        with pytest.raises(NameConflict, match="'c'"):
+            f()
     c + c.named('d').move(10)
 
 def test_same_solid_in_place_is_fine():
@@ -161,7 +157,8 @@ def test_surfaces_that_are_gone_do_not_conflict():
     left = c + c.named('d').move(20)
     left = left.trim_by_plane(x=-1, offset=-10)  # d is cut away
     left + c.named('d').move(40)
-    raises(NameConflict, lambda: c + far)
+    with pytest.raises(NameConflict):
+        c + far
 
 def test_unnamed_never_conflicts():
     s = cube(50, 50, 5).named('plate')
@@ -174,13 +171,15 @@ def test_unnamed_never_conflicts():
     # and naming the whole afterwards does not set its holes against each other
     p = s.named('part')
     p - hole.move(25, 45)
-    raises(NameConflict, lambda: p + p.move(100), "'part'")
+    with pytest.raises(NameConflict, match="'part'"):
+        p + p.move(100)
 
 def test_inner_names_conflict():
     a = cube(1, 1, 1).named('a')
     p = (a + cube(1, 1, 1).move(5)).named('p')
     p + a.move(20) # p.a is not a
-    raises(NameConflict, lambda: a + (a.move(3) + sphere()), "'a'")
+    with pytest.raises(NameConflict, match="'a'"):
+        a + (a.move(3) + sphere())
 
 
 # selectors
@@ -225,7 +224,8 @@ def test_moved_copies_are_told_apart():
     assert len(foot(boss)) == 2 and len(foot(left)) == len(foot(right)) == 1
     middle = lambda b: foot(b)[0].points.mean(0)
     assert np.isclose(np.linalg.norm(middle(left) - middle(right)), 30)
-    raises(NameNotFound, lambda: foot(boss.move(1)), 'never joined')
+    with pytest.raises(NameNotFound, match='never joined'):
+        foot(boss.move(1))
     # a copy of all of it is still told apart
     far = s.move(200)
     assert len((s + far).edges(base.faces.top & boss.faces.side)) == 4
@@ -258,7 +258,8 @@ def test_edges_of_faces():
     assert np.isclose(length(b, f.top & f.sharp()), 60) and np.isclose(length(b, f.sharp() & (f.top & f.front)), 20)
     assert np.isclose(length(b, f.top & f.front | f.left), 48)
     assert repr(f.top @ 5 & f.front @ 2.5) == '<query (faces.top @ 5 & faces.front @ 2.5)>'
-    raises(NameNotFound, lambda: b.edges(f.sharp() & f.top & f.bottom), 'no edge is in both')
+    with pytest.raises(NameNotFound, match='no edge is in both'):
+        b.edges(f.sharp() & f.top & f.bottom)
     round_ = b.fillet(f.top & f.front, 1)
     assert np.isclose(length(round_, f.top), 38, atol=.1)               # the seam with the fillet is no edge
     assert len(round_.edges(f.top & round_.faces.fillet)) == 1          # unless one asks for it
@@ -274,12 +275,17 @@ def test_sums_with_sizes_need_brackets():
             for other in (2, 2.5, np.float64(2), np.int64(2), np.array([1., 2.]), Fraction(1, 2)):
                 for sum_ in ('q @ size + other', 'q @ size - other', 'q @ size * other', 'q @ size / other', 
                         'q @ size // other', 'q @ size % other', 'q @ size << other', 'q @ size >> other'):
-                    raises(TypeError, lambda: eval(sum_, None, dict(q=q, size=size, other=other)), 'in brackets')
-                raises(TypeError, lambda: q @ size @ other)
+                    with pytest.raises(TypeError, match='in brackets'):
+                        eval(sum_, None, dict(q=q, size=size, other=other))
+                with pytest.raises(TypeError):
+                    q @ size @ other
         assert (q @ (r/2))._size == 1 and (q @ r**2)._size == 4
-        raises(ValueError, lambda: q @ -r, 'over 0')
-        raises(TypeError, lambda: r @ q)
-        raises(TypeError, lambda: (q @ 1 | f.top) @ 2, 'already has a size')
+        with pytest.raises(ValueError, match='over 0'):
+            q @ -r
+        with pytest.raises(TypeError):
+            r @ q
+        with pytest.raises(TypeError, match='already has a size'):
+            (q @ 1 | f.top) @ 2
 
 def test_sharp():
     for fn in (12, 24, 100): # the round hole has no sharp edges in its side
@@ -296,7 +302,8 @@ def test_sharp():
     e, = b.edges(b.faces.side.sharp().near(20, 10, 2))
     assert np.allclose(e.points[:, :2], (20, 10))
     tri = circle(d=5, fn=12).extrude(2)
-    raises(NameNotFound, lambda: tri.edges(tri.faces.side.sharp(30)), '30 degrees')
+    with pytest.raises(NameNotFound, match='30 degrees'):
+        tri.edges(tri.faces.side.sharp(30))
     assert len(tri.edges(tri.faces.side.sharp(29))) == 12
     h = hull(cube(), cube().move(3))
     assert len(h.edges(h.faces.sharp())) == 12
@@ -318,25 +325,40 @@ def test_near():
 
 def test_errors_say_what_there_is():
     s = plate()
-    raises(NameNotFound, lambda: s.faces.plate.tpo.names, 'faces.plate.tpo', 'plate.cube.top', 'boss.cylinder.side')
-    raises(NameNotFound, lambda: s.edges(s.faces.plate.left & s.faces.plate.right), 'do not touch')
-    raises(NameNotFound, lambda: (cube() - cube(9, 9, 9, center=True)).faces.top.names, 'no faces')
+    with pytest.raises(NameNotFound) as exc:
+        s.faces.plate.tpo.names
+    assert 'faces.plate.tpo' in str(exc.value)
+    assert 'plate.cube.top' in str(exc.value)
+    assert 'boss.cylinder.side' in str(exc.value)
+    with pytest.raises(NameNotFound, match='do not touch'):
+        s.edges(s.faces.plate.left & s.faces.plate.right)
+    with pytest.raises(NameNotFound, match='no faces'):
+        (cube() - cube(9, 9, 9, center=True)).faces.top.names
     c = cube()
-    raises(NameNotFound, lambda: s.edges(s.faces.top & c.faces.left), 'never joined')
-    raises(NameNotFound, lambda: s.edges(s.faces.top & c.faces.lfet), 'lfet', 'cube.left')
+    with pytest.raises(NameNotFound, match='never joined'):
+        s.edges(s.faces.top & c.faces.left)
+    with pytest.raises(NameNotFound) as exc:
+        s.edges(s.faces.top & c.faces.lfet)
+    assert 'lfet' in str(exc.value)
+    assert 'cube.left' in str(exc.value)
     for bad in ('near', 'a.b', '', '_x', '2x', 'names'):
-        raises(ValueError, lambda: c.named(bad))
+        with pytest.raises(ValueError):
+            c.named(bad)
     assert 'cube.top' in repr(c.faces) and 'none' in repr(c.faces.tpo) # never fail to print
     assert not hasattr(c.faces, '_repr_html_') and {'top', 'cube', 'sharp'} <= set(dir(c.faces))
 
 def test_a_query_is_only_a_query():
     base, boss = cube(40, 30, 6, center=True), cylinder(d=16, h=20)
     foot, both = base.faces.top & boss.faces.side, base.faces.top | boss.faces.side
-    raises(AttributeError, lambda: foot.edges, 'part.edges(query)')
-    raises(AttributeError, lambda: (base.faces.top & base.faces.left).edges, 'part.edges(query)')
-    raises(TypeError, lambda: both.triangles, 'part.faces(query)')
+    with pytest.raises(AttributeError, match=r'part\.edges\(query\)'):
+        foot.edges
+    with pytest.raises(AttributeError, match=r'part\.edges\(query\)'):
+        (base.faces.top & base.faces.left).edges
+    with pytest.raises(TypeError, match=r'part\.faces\(query\)'):
+        both.triangles
     assert repr(foot) == '<query (faces.top & faces.side)>' and 'query' in repr(both)
-    raises(NameNotFound, lambda: base.edges(foot), 'never joined') # boss is not in base
+    with pytest.raises(NameNotFound, match='never joined'):
+        base.edges(foot) # boss is not in base
     s = base + boss
     assert len(s.edges(foot)) == 1 and s.faces(both).names == ['cube.top', 'cylinder.side']
     assert len((s.move(3)).edges(s.faces(base.faces.top) & boss.faces.side)) == 1
@@ -361,7 +383,8 @@ def test_union_difference_intersection():
     assert volume_change(part, foot, 2) > 0
     assert intersection(plate, boss).faces.names == (plate & boss).faces.names
     a, b = plate.named('a'), plate.move(50).named('a')
-    raises(NameConflict, lambda: union(a, boss, b), "'a'")
+    with pytest.raises(NameConflict, match="'a'"):
+        union(a, boss, b)
 
 def test_orient_and_rotate_about_a_point():
     post = cylinder(d=8, h=20)
@@ -414,17 +437,3 @@ def test_extrude_edges():
     from badcad.contrib import extrude_edges
     soft = extrude_edges(square(20, 10), 8, 1, top=False)
     assert soft.faces.names == ['extrude.bottom', 'extrude.side', 'extrude.top']
-
-
-if __name__ == '__main__':
-    failed = 0
-    for name, test in list(globals().items()):
-        if name.startswith('test_'):
-            try:
-                test()
-                print('ok    ', name)
-            except Exception as e:
-                failed += 1
-                print('FAILED', name, type(e).__name__, e)
-    print(f'{failed} failed')
-    sys.exit(failed > 0)

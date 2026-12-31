@@ -1,13 +1,10 @@
-"""Run with pytest, or as `python tests/test_basics.py`"""
-import os, subprocess, sys
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+import sys
+
 import numpy as np
-from badcad import *
+import pytest
 
-ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
+from badcad import Solid, cube, hull_points, sphere, square
 
-def python(code):
-    return subprocess.run([sys.executable, '-c', code], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
 
 def test_measures():
     box = cube(4, 3, 2)
@@ -109,31 +106,32 @@ def test_repr():
     assert repr(square(3, 1, center=True)) == 'Shape(x -1.5..1.5, y -0.5..0.5, area 3)'
     assert repr(cube() - cube()) == 'Solid(empty)' and repr(square() - square()) == 'Shape(empty)'
 
-def test_scripts_do_not_load_jupyter():
-    seen = python('import sys; from badcad import *; cube().stl(); print([m for m in ("pythreejs", "ipywidgets", "IPython") if m in sys.modules])')
-    assert seen == '[]', seen
+def test_scripts_do_not_load_jupyter(monkeypatch):
+    # Collection already imported badcad, and pytest plugins may have loaded Jupyter.
+    jupyter = {'pythreejs', 'ipywidgets', 'IPython'}
+    packages = jupyter | {'badcad'}
+    for name in list(sys.modules):
+        if name.partition('.')[0] in packages:
+            monkeypatch.delitem(sys.modules, name)
 
-def test_preview():
-    """With pythreejs a widget, and without it a hint"""
-    hide = 'import sys; sys.modules["pythreejs"] = None; '
-    show = 'from badcad import *; print(*(sorted(x._repr_mimebundle_()) for x in (cube(), square())))'
-    assert python(hide + show) == "['text/plain'] ['text/plain']"
-    text = python(hide + 'from badcad import *; print(cube()._repr_mimebundle_()["text/plain"])')
-    assert 'volume 1, 12 triangles)' in text and 'pip install pythreejs' in text
-    try: import pythreejs
-    except ImportError: return
-    assert python(show).count('application/vnd.jupyter.widget-view+json') == 2
+    import badcad
+
+    badcad.cube().stl()
+    assert jupyter.isdisjoint(sys.modules)
 
 
-if __name__ == '__main__':
-    failed = 0
-    for name, test in list(globals().items()):
-        if name.startswith('test_'):
-            try:
-                test()
-                print('ok    ', name)
-            except Exception as e:
-                failed += 1
-                print('FAILED', name, type(e).__name__, e)
-    print(f'{failed} failed')
-    sys.exit(failed > 0)
+@pytest.mark.parametrize('make_shape', [cube, square])
+def test_preview_without_pythreejs(monkeypatch, make_shape):
+    monkeypatch.setitem(sys.modules, 'pythreejs', None)
+    bundle = make_shape()._repr_mimebundle_()
+    assert set(bundle) == {'text/plain'}
+    assert 'pip install pythreejs' in bundle['text/plain']
+    if make_shape is cube:
+        assert 'volume 1, 12 triangles)' in bundle['text/plain']
+
+
+@pytest.mark.parametrize('make_shape', [cube, square])
+def test_preview_widget(make_shape):
+    pytest.importorskip('pythreejs')
+    bundle = make_shape()._repr_mimebundle_()
+    assert 'application/vnd.jupyter.widget-view+json' in bundle

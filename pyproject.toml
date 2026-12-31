@@ -16,6 +16,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+test = ["pytest>=7"]
 jupyter = ["pythreejs", "nbformat"]
 text = ["pycairo"]
 svg = ["svgelements"]
@@ -28,3 +29,6 @@ Homepage = "https://github.com/wrongbad/badcad"
 
 [tool.setuptools.packages.find]
 include = ["badcad*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

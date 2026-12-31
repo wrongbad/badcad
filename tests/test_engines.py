@@ -4,18 +4,17 @@ import numpy as np
 import pytest
 pytest.importorskip('OCP')
 import badcad
-from badcad import *
+from badcad import (
+    EngineError, arc, circle, conic, cube, cylinder, difference, hull, hull2d, polygon,
+    sphere, spline, square,
+)
 from badcad.contrib import extrude_edges
 from badcad.path import radpoly
 from badcad.engines.opencascade import NearlyParallel
 
 pi = np.pi
 
-@pytest.fixture(autouse=True)
-def exact():
-    before = badcad.engine('opencascade')
-    yield
-    badcad.engine(before)
+pytestmark = pytest.mark.usefixtures('opencascade')
 
 def near(a, b): return a == pytest.approx(b, rel=1e-9, abs=1e-9)
 
@@ -126,20 +125,20 @@ def test_sizes_on_edges():
     with pytest.raises(NotImplementedError, match='smooth run'):
         (a + b).chamfer((a.faces.top & a.faces.front) @ 1 | (b.faces.top & b.faces.front) @ 2)
 
-def test_chamfer_round_a_leaning_post():
+@pytest.mark.parametrize('lean', [0, 7, 15, 25])
+@pytest.mark.parametrize('add', [True, False], ids=['union', 'cut'])
+@pytest.mark.parametrize('sizes', [(2, 2), (1, 2)], ids=['equal', 'unequal'])
+def test_chamfer_round_a_leaning_post(lean, add, sizes):
     """Both engines agree. The flats meet at the corners, where a slit between them once made manifold lose whole corners"""
     turn = np.arange(4)*np.pi/2 + .3
-    for lean in (0, 7, 15, 25):
-        for add in (True, False):
-            for sizes in ((2, 2), (1, 2)):
-                found = []
-                for engine in ('manifold', 'opencascade'):
-                    badcad.engine(engine)
-                    plate = cube(60, 60, 8, center=True)
-                    post = polygon(12*np.c_[np.cos(turn), np.sin(turn)]).extrude(40, center=True).rotate(y=lean)
-                    part = plate + post if add else plate - post
-                    found.append(part.chamfer(plate.faces.top @ sizes[0] & post.faces.side @ sizes[1]).volume() - part.volume())
-                assert found[0] == pytest.approx(found[1], rel=2e-3) and (found[0] > 0) == add
+    found = []
+    for engine in ('manifold', 'opencascade'):
+        badcad.engine(engine)
+        plate = cube(60, 60, 8, center=True)
+        post = polygon(12*np.c_[np.cos(turn), np.sin(turn)]).extrude(40, center=True).rotate(y=lean)
+        part = plate + post if add else plate - post
+        found.append(part.chamfer(plate.faces.top @ sizes[0] & post.faces.side @ sizes[1]).volume() - part.volume())
+    assert found[0] == pytest.approx(found[1], rel=2e-3) and (found[0] > 0) == add
 
 def test_extruded_edges():
     rounded = extrude_edges(square(20, 10), 5, 1, bottom=False)

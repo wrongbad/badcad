@@ -1,24 +1,15 @@
 """Curves, offsets, text and files on both engines: exact on one, and close to that on the other"""
-import warnings
 import numpy as np
 import pytest
 import badcad
-from badcad import *
+from badcad import (
+    arc, bezier, circle, cube, cylinder, dxf, ellipse, helix, load_step, load_step_parts,
+    polygon, polygons, save_step, spline, square, sweep, text,
+)
 from badcad.badcad import dxf2polygons
 from badcad.path import PolyPath
 
 pi = np.pi
-
-def _has_ocp():
-    try: import OCP
-    except ImportError: return False
-    return True
-
-@pytest.fixture(params=['manifold', pytest.param('opencascade', marks=pytest.mark.skipif(not _has_ocp(), reason='needs OCP'))])
-def engine(request):
-    before = badcad.engine(request.param)
-    yield request.param
-    badcad.engine(before)
 
 def near(a, b, engine, loose=6e-3):
     """Flats may be a little off, and exact shapes not"""
@@ -120,7 +111,8 @@ def test_offset_of_free_curves(engine):
 # text
 
 def test_text(engine):
-    pytest.importorskip('cairo'), pytest.importorskip('svgelements')
+    pytest.importorskip('cairo')
+    pytest.importorskip('svgelements')
     t = text('Org&8')
     part = cube(80, 60, 3).move(-20, -30) - t.extrude(1).move(z=2.5)
     assert part.volume() == pytest.approx(14400 - t.area() / 2, rel=1e-5)
@@ -143,13 +135,11 @@ def test_sweep_along_curves(engine):
     tube = sweep(circle(4) - circle(3), path)
     assert tube.volume() == pytest.approx(length * pi * 1.75, rel=.01 if engine == 'manifold' else 1e-4)
 
-def test_sweep_turns_the_shape_the_same_way():
-    pytest.importorskip('OCP')
+def test_sweep_turns_the_shape_the_same_way(opencascade):
     boxes = []
     for e in ('manifold', 'opencascade'):
-        before = badcad.engine(e)
+        badcad.engine(e)
         part = sweep(square(1, 4, center=True), bezier([(0, 0, 0), (0, 0, 20), (20, 10, 30)]))
-        badcad.engine(before)
         boxes.append(part.meshed().manifold.bounding_box())
     assert np.allclose(*boxes, atol=.05)
 
@@ -177,32 +167,28 @@ def test_dxf_bulge_and_spline(engine):
 def test_dxf2polygons_gives_points():
     for p in dxf2polygons(SLOT): assert isinstance(p, np.ndarray) and p.shape[1] == 2
 
-def test_step(tmp_path):
-    pytest.importorskip('OCP')
-    before = badcad.engine('opencascade')
-    try:
-        file = tmp_path / 'parts.step'
-        plate = cube(20, 10, 5) - cylinder(9, 4).move(10, 5, -1)
-        bolt = cylinder(8, 3)
-        parts = [('Plate é', plate, '#cc8844'), ('Bolt', bolt.move(50), None), ('Bolt', bolt.move(60), None), ('Wedge', cube(3, 3, 3).rotate(20, 30, 40).move(0, 30), '#ff0000')]
-        save_step(file, parts)
-        back = load_step_parts(file)
-        assert [(n, c and c.lower()) for n, _, c in back] == [(n, c) for n, _, c in parts]
-        for (_, a, _), (_, b, _) in zip(parts, back):
-            assert b.volume() == pytest.approx(a.volume()) and np.allclose(a.manifold.box, b.manifold.box, atol=1e-6)
-        # Faces have numbers, and are as good as any
-        part = back[0][1]
-        hole, = (d for d in part.faces.surfaces if d['kind'] == 'cylinder')
-        assert hole['radius'] == pytest.approx(2) and hole['name'] == 'step.face7'
-        bevel = part.chamfer(part.faces.step.face7 & part.faces.step, .5)
-        assert bevel.volume() < part.volume()
-        whole = load_step(file)
-        assert whole.volume() == pytest.approx(sum(s.volume() for _, s, _ in parts)) and len(whole.faces.names) == 7 + 3 + 3 + 6
-        # On the other engine it is a mesh, with the same names
-        badcad.engine('manifold')
-        flat = load_step(file)
-        assert flat.engine == 'manifold' and flat.faces.names == whole.faces.names
-        with pytest.raises(FileNotFoundError): load_step(tmp_path / 'none.step')
-        (tmp_path / 'bad.step').write_text('hello')
-        with pytest.raises(ValueError): load_step(tmp_path / 'bad.step')
-    finally: badcad.engine(before)
+def test_step(tmp_path, opencascade):
+    file = tmp_path / 'parts.step'
+    plate = cube(20, 10, 5) - cylinder(9, 4).move(10, 5, -1)
+    bolt = cylinder(8, 3)
+    parts = [('Plate é', plate, '#cc8844'), ('Bolt', bolt.move(50), None), ('Bolt', bolt.move(60), None), ('Wedge', cube(3, 3, 3).rotate(20, 30, 40).move(0, 30), '#ff0000')]
+    save_step(file, parts)
+    back = load_step_parts(file)
+    assert [(n, c and c.lower()) for n, _, c in back] == [(n, c) for n, _, c in parts]
+    for (_, a, _), (_, b, _) in zip(parts, back):
+        assert b.volume() == pytest.approx(a.volume()) and np.allclose(a.manifold.box, b.manifold.box, atol=1e-6)
+    # Faces have numbers, and are as good as any
+    part = back[0][1]
+    hole, = (d for d in part.faces.surfaces if d['kind'] == 'cylinder')
+    assert hole['radius'] == pytest.approx(2) and hole['name'] == 'step.face7'
+    bevel = part.chamfer(part.faces.step.face7 & part.faces.step, .5)
+    assert bevel.volume() < part.volume()
+    whole = load_step(file)
+    assert whole.volume() == pytest.approx(sum(s.volume() for _, s, _ in parts)) and len(whole.faces.names) == 7 + 3 + 3 + 6
+    # On the other engine it is a mesh, with the same names
+    badcad.engine('manifold')
+    flat = load_step(file)
+    assert flat.engine == 'manifold' and flat.faces.names == whole.faces.names
+    with pytest.raises(FileNotFoundError): load_step(tmp_path / 'none.step')
+    (tmp_path / 'bad.step').write_text('hello')
+    with pytest.raises(ValueError): load_step(tmp_path / 'bad.step')
