@@ -123,3 +123,14 @@ def test_warns_where_opencascade_goes_wrong():
     with warnings.catch_warnings():
         warnings.simplefilter('error')
         assert (a & tilted(0)).volume() == pytest.approx((a & tilted(.01)).volume(), rel=1e-2)
+
+def test_measures_of_free_curves():
+    a = np.linspace(0, 2*pi, 54, endpoint=False)
+    r = 100 + 15*np.sin(5*a) + 6*np.sin(11*a)
+    points = np.stack((r*np.cos(a), r*np.sin(a)), 1)
+    star = polygon([spline([*points, points[0]])])
+    x, y = star.to_polygons()[0].T
+    area = abs(x @ np.roll(y, -1) - y @ np.roll(x, -1)) / 2
+    assert star.area() == pytest.approx(area, rel=1e-4)
+    assert star.extrude(100).volume() == pytest.approx(100*area, rel=1e-4)
+    assert near(cylinder(10, 10).scale(1, 2, 1).volume(), 500*pi)

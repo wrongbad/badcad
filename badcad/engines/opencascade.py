@@ -131,8 +131,9 @@ def _measure(how, shape):
     how(shape, p)
     return p
 
-def _volume(shape): return _measure(BRepGProp.VolumeProperties_s, shape).Mass()
-def _area(shape): return _measure(BRepGProp.SurfaceProperties_s, shape).Mass()
+# Without a precision, both can be off by some percent where free curves have many knots
+def _volume(shape): return _measure(lambda s, p: BRepGProp.VolumePropertiesGK_s(s, p, 1e-7, False, True), shape).Mass()
+def _area(shape): return _measure(lambda s, p: BRepGProp.SurfaceProperties_s(s, p, 1e-7, False), shape).Mass()
 
 def _at(p): return np.array((p.X(), p.Y(), p.Z()))
 
