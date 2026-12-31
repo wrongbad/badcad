@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "badcad"
-version = "0.1.1"
+version = "0.2.0"
 description = "pythonic csg cad: live previews in jupyter, plain readable code for agents"
 readme = "README.md"
 license = { file = "LICENSE" }
