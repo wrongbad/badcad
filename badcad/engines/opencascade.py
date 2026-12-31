@@ -135,6 +135,8 @@ def _measure(how, shape):
 def _volume(shape): return _measure(lambda s, p: BRepGProp.VolumePropertiesGK_s(s, p, 1e-7, False, True), shape).Mass()
 def _area(shape): return _measure(lambda s, p: BRepGProp.SurfaceProperties_s(s, p, 1e-7, False), shape).Mass()
 
+def _valid(shape): return all(BRepCheck_Analyzer(s).IsValid() for s in _solids(shape))
+
 def _at(p): return np.array((p.X(), p.Y(), p.Z()))
 
 def _transform(shape, m):
@@ -623,6 +625,7 @@ def _rounded(body, edges, r, kind):
     try: api.Build()
     except Exception as e: raise FilletError(f'opencascade could not make this {kind}') from e
     if not api.IsDone(): raise FilletError(f'opencascade could not make this {kind}. Is {r} too large for the faces beside it?')
+    if not _valid(api.Shape()): raise FilletError(f'opencascade made a broken solid of this {kind}. Try another radius, or solid.meshed()')
     shape, id = _compound(_solids(api.Shape())), Manifold.reserve_ids(1)
     out = Body(shape, _follow(shape, api, [body], (id, STILL, 0)))
     out.new_id = id

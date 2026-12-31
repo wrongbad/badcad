@@ -134,3 +134,10 @@ def test_measures_of_free_curves():
     assert star.area() == pytest.approx(area, rel=1e-4)
     assert star.extrude(100).volume() == pytest.approx(100*area, rel=1e-4)
     assert near(cylinder(10, 10).scale(1, 2, 1).volume(), 500*pi)
+
+def test_broken_fillets_are_errors():
+    # opencascade says that these are done, but what it makes is not a closed solid
+    box, post = cube(20, 20, 20, center=True), conic(30, r1=6.2, r2=4.6).rotate(14, 8).move(-3.3, -5.2)
+    with pytest.raises(badcad.FilletError): (box + post).fillet(box.faces.top & post.faces.side, 3.8)
+    pin = cylinder(30, r=5.3).rotate(15, -20).move(-2, 4.7)
+    with pytest.raises(badcad.FilletError): (box - pin).fillet(box.faces.top & pin.faces.side, 2.5)
