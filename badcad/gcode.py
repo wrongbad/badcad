@@ -31,6 +31,9 @@ class GCode:
 
 @dataclass
 class Engraver:
+    """Experimental G-code writer. Trace contours without tool-radius
+    compensation. Travel at `float_z` and cut at `cut_z` (mm); speeds are
+    in mm/min. Import with `from badcad.gcode import Engraver`."""
     move_speed: float = 300 # mm/min
     cut_speed: float = 100 # mm/min
     float_z: float = 1 # mm, hover height, between cuts
@@ -39,6 +42,7 @@ class Engraver:
     _gcode: GCode = field(default_factory=GCode)
 
     def engrave_poly(self, pts, float_z=None, cut_z=None, move_speed=None, cut_speed=None):
+        """Trace a closed polygon at one depth. Speed and height overrides apply only to this call. Return this engraver."""
         move_speed = move_speed or self.move_speed
         cut_speed = cut_speed or self.cut_speed
         cut_z = cut_z or self.cut_z
@@ -51,6 +55,7 @@ class Engraver:
         return self
 
     def engrave_shape(self, shape, float_z=None, cut_z=None, move_speed=None, cut_speed=None):
+        """Trace all contours in order of increasing starting x. Return this engraver."""
         polies = shape.to_polygons()
         polies = sorted(polies, key=lambda pts: pts[0][0]) # cut letters left-to-right
         for poly in polies:
@@ -58,6 +63,7 @@ class Engraver:
         return self
 
     def gcode(self, fname=None):
+        """Return the accumulated G-code as text and optionally write it to `fname`."""
         if fname:
             with open(fname, 'w') as f:
                 f.write(self._gcode.code)

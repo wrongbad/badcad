@@ -132,5 +132,6 @@ def display(
     background=None,
     vscode_fix=True,
 ):
+    """Return a Jupyter 3D preview of a solid or a `(vertices, triangles)` pair. Requires `pythreejs`. Leave `smoothing_threshold` at -1."""
     threemesh = render_mesh(thing, wireframe, color, smoothing_threshold)
     return display_meshes([threemesh], width, height, background, vscode_fix)

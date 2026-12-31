@@ -8,7 +8,7 @@ Runs every snippet in the docs, and draws the images in img/ from them.
 The ```py blocks of the README run from top to bottom in one namespace. The image
 that follows a block shows what the block left behind, as VIEWS says. In the tables
 of docs/fillets.md, each image shows what the code below it gives. Blocks of 
-```pycon must print exactly what the page says they print, also in DOCUMENTATION.md
+```pycon must print exactly what the page says they print.
 
 It needs nothing that badcad doesn't, apart from pycairo and svgelements for text(), and
 the opencascade extra for the snippets about engines.
@@ -376,6 +376,5 @@ if __name__ == '__main__':
     wanted = {k for k in known if not names or os.path.basename(k) in names}
     if len(wanted) < len(set(names) - {'--check'}): sys.exit(f'the images are: {", ".join(sorted(known))}')
     drawn = page('README.md', wanted) | tiles('docs/fillets.md', wanted)
-    page('DOCUMENTATION.md')
     if drawn != known: sys.exit(f'images without a view, or views without an image: {drawn ^ known}')
     if not names: notebook('README.md')

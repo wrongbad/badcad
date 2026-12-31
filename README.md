@@ -42,7 +42,16 @@ pip install "badcad[opencascade] @ git+https://github.com/wrongbad/badcad.git"
 
 in jupyter, a solid on the last line of a cell is a 3d preview that you can turn
 
-all functions are in [DOCUMENTATION.md](DOCUMENTATION.md). it is one page, so give it to your AI
+for the API reference, ask the installed version of badcad. start with `--short` to see what's available:
+
+    python -m badcad.docs --short          # signatures only
+    python -m badcad.docs cylinder         # one function, with examples
+    python -m badcad.docs Solid            # a class and its methods
+    python -m badcad.docs Solid.fillet Solid.chamfer
+    python -m badcad.docs                  # the whole reference as Markdown
+
+examples assume `from badcad import *`. for entries like `contrib.extrude_edges`,
+import from the submodule: `from badcad.contrib import extrude_edges`.
 
 # shapes and booleans
 
@@ -257,7 +266,7 @@ faces, names, queries, fillets and chamfers work the same on both. `BADCAD_ENGIN
 whole script. to have the best of both, design in `opencascade`, and use `part.meshed()` for the fast checks
 
 if unsure, stay with `manifold`. it can make threads, any hull, and the rounded letters above, and `opencascade` can't.
-[more about engines](DOCUMENTATION.md#engines)
+see `python -m badcad.docs engine Solid.meshed` for switching and converting.
 
 # write, inspect, fix
 

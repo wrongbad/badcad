@@ -14,10 +14,13 @@ class Arc:
         return self.center + (x * np.cos(a) - y * np.sin(a), x * np.sin(a) + y * np.cos(a))
 
     def points(self, fn):
+        """Sample both endpoints and the arc between them, using `fn` segments per full circle unless `n` is set."""
         n = self.n or max(2, int(np.ceil(abs(self.turn) / (2 * np.pi) * fn)) + 1)
         return [tuple(self.p), *(tuple(self.at(t)) for t in np.linspace(0, 1, n)[1:-1]), tuple(self.q)]
 
-    def reversed(self): return Arc(self.q, self.p, self.center, -self.turn, self.n)
+    def reversed(self):
+        """Return the arc traversed from `q` to `p`."""
+        return Arc(self.q, self.p, self.center, -self.turn, self.n)
 
     def starting(self, p):
         """The same curve, with its first point moved a little, to join on"""
@@ -29,9 +32,10 @@ class Arc:
         return f'Arc({tuple(self.p.tolist())} to {tuple(self.q.tolist())}, r {self.r:.6g})'
 
 def arc(p, q, r=None, ccw=True, fn=0, through=None, n=0):
-    """An Arc for a polygon, from p to q: the shorter one with radius r, or the one through 
-    a third point. For engines that need flats, fn is how many a full circle has, and n 
-    how many points this arc has"""
+    """Connect `p` to `q` with a circular arc. Give `r` for the shorter arc
+    (counterclockwise unless `ccw=False`) or `through` for a point that
+    chooses the arc. For meshes, `fn` sets segments per full circle; `n`
+    overrides it with a point count for this arc including both endpoints."""
     p, q = np.array(p, float), np.array(q, float)
     d, mid = q - p, (p + q) / 2
     left = np.array((-d[1], d[0])) / np.hypot(*d)
@@ -113,6 +117,7 @@ class Curve:
         return [0.0, *(t for a, b in zip(ts, ts[1:]) for t in split(a, b, self.at(a), self.at(b), 0))]
 
     def reversed(self):
+        """Return a curve with the same geometry and opposite direction."""
         return Curve(self.ctrl[::-1], self.knots[0] + self.knots[-1] - self.knots[::-1], self.degree, 
             None if self.weights is None else self.weights[::-1], self.n, self.tol)
 
@@ -173,18 +178,27 @@ class Helix:
         self.p, self.q = self.at(0), self.at(1)
 
     def at(self, t):
+        """Evaluate the path at fraction `t` of its turns, from 0 to 1."""
         a = 2 * np.pi * self.turns * t
         return np.array((self.r * np.cos(a), self.r * np.sin(a) * (-1 if self.lefty else 1), self.pitch * self.turns * t))
 
     def points(self, segments):
+        """Sample the helix using `segments(radius)` steps per turn."""
         return [tuple(self.at(t)) for t in np.linspace(0, 1, int(np.ceil(self.turns * segments(self.r))) + 1)]
 
 def helix(d=1, pitch=1, turns=1, r=None, lefty=False):
-    """A path for sweep() that climbs round the z axis, from (r, 0, 0), as for a spring"""
+    """A path around z starting at (r, 0, 0). Each turn rises by `pitch`.
+    Give a diameter or radius. `lefty=True` reverses the winding.
+
+    ```py
+    spring = sweep(circle(d=1), helix(d=10, pitch=3, turns=4))
+    ```"""
     return Helix(r or d/2, pitch, turns, lefty)
 
 
 class PolyPath:
+    """Mutable 2D contour builder. `move`, `line` and `bez` return the builder.
+    Finish each contour with `close()`, then use `polygons(path.polys)`."""
     def __init__(self, fn=32):
         self.polys = []
         self.poly = []
@@ -192,10 +206,12 @@ class PolyPath:
         self.fn = fn
 
     def move(self, p):
+        """Set the current point. Close any previous contour before starting another."""
         self.pos = p
         return self
     
     def line(self, p):
+        """Append a line from the current point to `p`."""
         if len(self.poly) == 0:
             self.poly += [self.pos]
         self.poly += [p]
@@ -203,6 +219,7 @@ class PolyPath:
         return self
 
     def bez(self, pts, fn=0):
+        """Append a Bézier from the current point through the control points to `pts[-1]`. `fn` overrides subdivision count."""
         if len(self.poly) == 0:
             self.poly += [self.pos]
         self.poly += [bezier([self.pos, *pts], (fn or self.fn) + 1)]
@@ -210,6 +227,7 @@ class PolyPath:
         return self
 
     def close(self):
+        """Save the current nonempty contour in `polys` and clear it."""
         if len(self.poly):
             self.polys += [self.poly]
             self.poly = []
@@ -220,6 +238,7 @@ def radpoly(pts, fn=24):
     # tries to radis each corner keeping tangent
     # with original non-radius edges
     # gives points, and an Arc for each round corner
+    """Convert `(x, y, radius)` corners into an outline for `polygon()`, with tangent arcs at rounded corners."""
     pts = np.array(pts, dtype=np.float32)
     xy = pts[:, :2]
     r = pts[:, 2]

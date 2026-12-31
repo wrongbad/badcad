@@ -38,6 +38,13 @@ def _preview(thing, draw, **kwargs):
 # wrapper for Manifold
 # adds jupyter preview & tweaks API
 class Solid:
+    """A 3D body. `Solid()` is empty. To wrap a backend body, pass it as
+    `manifold`; `names` is the internal face table.
+
+    Combine solids from the same engine with `a + b` (union), `a - b`
+    (difference) or `a & b` (intersection). These and transformations
+    return new solids. For mesh-only operations on an exact body, call
+    `meshed()` first."""
     def __init__(self, manifold = None, names = None):
         if manifold is None: manifold = _engines.current().empty()
         # Manifold doesn't raise on bad input: it returns a manifold in an error
@@ -62,70 +69,72 @@ class Solid:
 
     @property
     def engine(self):
-        """The name of the engine that this solid belongs to"""
+        """The engine that owns this body, independent of the current `engine()` setting."""
         return _engines.of(self.manifold).NAME
 
     def meshed(self):
-        """The same solid on the manifold engine, with its names. Curves become 
-        flats. For fast checks, and for what only meshes can do"""
+        """Return a manifold version of this body, preserving face names. Curved surfaces become triangles."""
         return Solid(_engines.of(self.manifold).meshed(self.manifold), self.names)
 
     def step(self, filename):
-        """Write a STEP file, with exact surfaces. Only the opencascade engine has them"""
+        """Write this OpenCascade solid to a STEP file and return the solid."""
         save_step(filename, [self])
         return self
 
     def named(self, name):
-        """
-        Puts a name before those of all faces, so 'cube.top' becomes 
-        'left.cube.top'. The result counts as a new solid. A name must stay 
-        unique: joining two solids, or two places, with one name is an error
-        """
+        """Prefix all face names with `name`, a public Python identifier.
+        For example, `cube().named('lid')` has a face `lid.cube.top`.
+        Joining two different parts or placements with the same explicit name
+        raises `NameConflict`."""
         return Solid(*_names.rename(self.manifold, self.names, _names.check_name(name)))
 
     @property
     def faces(self):
-        """all faces, to pick from by name: x.faces.top, or x.faces.boss.side"""
+        """Select faces by words in their name, in order. `part.faces.boss.top`
+        and `part.faces['boss.top']` both match `boss.cylinder.top`.
+        Call `part.faces(query)` to find faces inherited from another solid.
+        See `names.Faces` for query operators.
+
+        ```py
+        plate = cube(20, 20, 4)
+        hole = cylinder(h=4, d=6).move(10, 10)
+        part = plate - hole
+        wall = part.faces(hole.faces.side)
+        rim = plate.faces.top & hole.faces.side
+        paths = part.edges(rim)
+        ```"""
         return _names.Named(self)
 
     def edges(self, query):
-        """
-        paths (.points, .closed) of the edges that a query finds in this solid.
-        It can name solids that this one was made of, as in 
-        part.edges(plate.faces.top & boss.faces.side)
-        """
+        """Evaluate a face or edge query on this solid. Return a list of `names.EdgePath` objects."""
         return query._paths(self)
 
     def fillet(self, query, r=None, sharp=40, uneven=None, fn=0):
-        """
-        Rounds the edges that a query finds, with radius r. Inside edges are 
-        filled and outside edges cut. The new faces are named fillet.side
+        """Round selected edges, cutting outside corners and filling inside ones.
+        The new faces are named `fillet.side`. Raises `FilletError` if the
+        fillet cannot be made.
 
-        query:  edges, such as a.faces.top & b.faces.side. Faces stand for the 
-                edges round them. Edges can have a size of their own, as in 
-                x.faces.sharp() @ 2 | x.faces.top @ 3
-        r:      for all edges that have no size of their own
-        sharp:  bends of more than this many degrees are edges, where a face 
-                or a run of edges ends. The rest are round faces made of flats
-        uneven: within one face, folds that are no deeper than this are not 
-                edges, but a face that is a little uneven. r/10 by default
-        fn:     flats in a full circle, as for a cylinder
+        - `query`: edges, or faces for their surrounding edges.
+        - `r`: radius for edges without an explicit size (`query @ radius`).
+        - `sharp`: angle in degrees above which a bend ends a run of edges.
+        - `uneven`: ignore folds this shallow within a face (default `r/10`).
+        - `fn`: mesh segments per full circle, or 0 for automatic resolution.
 
-        Raises FilletError if there is no such fillet
-        """
+        ```py
+        block = cube(30, 20, 8)
+        rounded = block.fillet(block.faces.top, r=2)
+        ```"""
         return _engines.of(self.manifold).fillet(self, query, r, sharp, uneven, fn)
 
     def chamfer(self, query, r=None, sharp=40, uneven=None, fn=0):
-        """
-        As fillet, but with a flat in place of the arc. It cuts back by r on 
-        both faces, measured from the edge.
+        """Bevel selected edges. Like `fillet()`, but cuts a flat face named
+        `chamfer.side` at distance `r` along both adjacent faces. Assign a
+        size to each face for an asymmetric bevel.
 
-        The two sides can differ: x.faces.top @ 5 & x.faces.front @ 2 cuts back
-        by 5 on the top and by 2 on the front
-
-        Where three edges meet there is a small triangle. The new faces are 
-        named chamfer.side
-        """
+        ```py
+        block = cube(30, 20, 8)
+        bevel = block.chamfer(block.faces.top @ 5 & block.faces.front @ 2)
+        ```"""
         return _engines.of(self.manifold).fillet(self, query, r, sharp, uneven, fn, 'chamfer')
 
     # TODO add visual properties (e.g. color, texture)
@@ -154,18 +163,24 @@ class Solid:
         return self._join(other, lambda a, b: a ^ b)
 
     def as_original(self):
+        """Give this body a fresh mesh identity and replace its face history with `solid.side`."""
         return Solid(*_names.whole(self.manifold.as_original(), 'solid'))
 
     def bounding_box(self):
+        """Return `(xmin, ymin, zmin, xmax, ymax, zmax)` in world coordinates."""
         return self.manifold.bounding_box()
 
     def calculate_curvature(self, gaussian_idx: int, mean_idx: int):
+        """Store Gaussian and mean curvature in the specified mesh property channels. Use -1 to skip either."""
         return self._with(self.manifold.calculate_curvature(gaussian_idx, mean_idx))
 
     def align(self, 
             xmin=None, x=None, xmax=None, 
             ymin=None, y=None, ymax=None,
             zmin=None, z=None, zmax=None):
+        """Translate by specifying a minimum, center or maximum coordinate per axis.
+        Unspecified axes stay put. For example, `part.align(x=0, y=0, zmin=0)`
+        centers the bounding box over the origin and rests it on the xy plane."""
         x0, y0, z0, x1, y1, z1 = self.bounding_box()
         dx, dy, dz = 0, 0, 0
         if xmin is not None: dx = xmin-x0
@@ -180,6 +195,7 @@ class Solid:
         return self.move(dx, dy, dz)
 
     def decompose(self):
+        """Return disconnected components as separate solids. For filtering small fragments use `prune()`."""
         return [self._with(m) for m in self.manifold.decompose()]
 
     def prune(self, min_volume=1e-3, largest_only=False):
@@ -223,12 +239,15 @@ class Solid:
         return self.manifold.min_gap(other.manifold, search_length)
 
     def genus(self):
+        """Count handles (through holes) of a connected closed mesh. Decompose disconnected meshes first."""
         return self.manifold.genus()
 
     def surface_area(self):
+        """Return total surface area, including the walls of enclosed cavities."""
         return self.manifold.surface_area()
 
     def volume(self):
+        """Return the volume occupied by material, excluding cavities."""
         return self.manifold.volume()
 
     # old names
@@ -248,36 +267,47 @@ class Solid:
         return np.array(m.vert_properties)[:, :3], np.array(m.tri_verts)
 
     def hull(self, *others):
+        """Return the convex hull of this solid and any additional solids."""
         return hull(self, *others)
 
     def is_empty(self):
+        """Whether this solid contains no geometry."""
         return self.manifold.is_empty()
 
     def mirror(self, x=0, y=0, z=0):
+        """Reflect across the plane through the origin with nonzero normal `(x, y, z)`. Use `x=1` to flip x."""
         return self._moved(self.manifold.mirror((x, y, z)), _names.mirroring(x, y, z))
 
     def num_edge(self):
+        """Count mesh edges, including diagonals between coplanar triangles."""
         return self.manifold.num_edge()
 
     def num_prop(self):
+        """Count scalar property channels per vertex, excluding position."""
         return self.manifold.num_prop()
 
     def num_prop_vert(self):
+        """Count property vertices. A position can have multiple values across a seam."""
         return self.manifold.num_prop_vert()
     
     def num_tri(self):
+        """Count mesh triangles."""
         return self.manifold.num_tri()
 
     def num_vert(self):
+        """Count geometric mesh vertices."""
         return self.manifold.num_vert()
 
     def original_id(self):
+        """Return the manifold original ID, or -1 for a product of operations."""
         return self.manifold.original_id()
 
     def precision(self):
+        """Return the mesh tolerance used to merge nearly coincident geometry."""
         return self.manifold.get_tolerance()
 
     def refine(self, n=2):
+        """Split each triangle into `n²` triangles. Refine before a nonlinear `warp()` to capture bends."""
         return self._with(self.manifold.refine(n))
 
     def rotate(self, x=0, y=0, z=0, origin=None):
@@ -308,9 +338,11 @@ class Solid:
             lambda m: m.smooth_out(min_sharp_angle, min_smoothness).refine(n)))
     
     def scale(self, x=1, y=1, z=1):
+        """Multiply coordinates by the respective factors about the origin. For uniform scaling pass all three."""
         return self._moved(self.manifold.scale((x, y, z)), _names.scaling(x, y, z))
 
     def set_properties(self, *args, **kwargs):
+        """Not implemented. Always raises `ValueError`."""
         raise ValueError("not implemented")
 
     def section(self, normal=(0, 0, 1), origin=(0, 0, 0), x_axis=None):
@@ -334,24 +366,35 @@ class Solid:
         return Shape(self.manifold.transform(m).slice(0))
 
     def split(self, cutter):
+        """Return `(self & cutter, self - cutter)` in one operation."""
         _engines.same(self.manifold, cutter.manifold)
         inter, diff = self.manifold.split(cutter.manifold)
         return self._join(cutter, lambda *_: inter), self._join(cutter, lambda *_: diff)
 
     def split_by_plane(self, x=0, y=0, z=0, offset=0):
+        """Cut with a plane normal to `(x, y, z)`, displaced by `offset` along
+        the unit normal. Return the positive side first, then the negative.
+
+        ```py
+        cap, base = cube(10, 10, 8).split_by_plane(z=1, offset=6)
+        ```"""
         top, bottom = self.manifold.split_by_plane((x, y, z), offset)
         return self._with(top), self._with(bottom)
 
     def status(self):
+        """Return the backend status code. A valid manifold reports `manifold3d.Error.NoError`."""
         return self.manifold.status()
 
     def to_mesh(self, normal_idx=-1):
+        """Return the backend mesh with vertex properties. `normal_idx` locates normal channels; -1 disables them."""
         return self.manifold.to_mesh(normal_idx)
     
     def transform(self, matrix):
+        """Apply a 3×4 affine matrix: three linear columns followed by a translation column."""
         return self._moved(self.manifold.transform(matrix), np.transpose(matrix)[:, :3])
 
     def move(self, x=0, y=0, z=0):
+        """Translate by `(x, y, z)` in world coordinates."""
         return self._moved(self.manifold.translate((x,y,z)), _names.translation(x, y, z))
 
     def orient(self, direction, origin=(0, 0, 0), x_axis=None):
@@ -359,7 +402,11 @@ class Solid:
         local origin lands on `origin`.
 
         Build a part along +z (a cylinder, a hole, threads), then orient it:
-            cylinder(h=10, d=3).orient((1, 1, 0), origin=(5, 0, 2))
+
+        ```py
+        pin = cylinder(h=10, d=3).orient((1, 1, 0), origin=(5, 0, 2))
+        ```
+
         `x_axis` sets the roll about the axis: local +x points as close to
         it as it can (default: world z, or world x if direction is near z)."""
         z = np.array(direction, dtype=float)
@@ -376,15 +423,19 @@ class Solid:
         return self.transform(m)
     
     def trim_by_plane(self, x=0, y=0, z=0, offset=0):
+        """Keep the positive side of the plane described by `split_by_plane()`."""
         return self._with(self.manifold.trim_by_plane((x, y, z), offset))
 
     def warp(self, xyz_map_fn):
+        """Map each mesh vertex through `xyz_map_fn(point)`. Return three coordinates; avoid self-intersections."""
         return Solid(*_names.warp(self.manifold, self.names, lambda m: m.warp(xyz_map_fn)))
 
     def warp_batch(self, xyz_map_fn):
+        """Like `warp()`, but the callback receives an (N, 3) array and returns an array of the same shape."""
         return Solid(*_names.warp(self.manifold, self.names, lambda m: m.warp_batch(xyz_map_fn)))
 
     def refine_to_length(self, edge_len):
+        """Bisect long triangle edges until none exceeds the positive length `edge_len`."""
         m = self.manifold.to_mesh()
         verts = m.vert_properties.tolist()
         tris = m.tri_verts.tolist()
@@ -419,9 +470,11 @@ class Solid:
         return Solid(*_names.replace_mesh(self.manifold, self.names, verts, tris, np.array(parent)))
 
     def minkowski_sum(self, other):
+        """Sweep `other` by every translation in this solid. A ball centered at zero expands and rounds it."""
         return Solid(*_names.whole(self.manifold.minkowski_sum(other.manifold).as_original(), 'minkowski'))
 
     def minkowski_difference(self, other):
+        """Return positions where `other` fits entirely inside this solid. A centered ball erodes it."""
         return Solid(*_names.whole(self.manifold.minkowski_difference(other.manifold).as_original(), 'minkowski'))
 
     def png(self, filename, elev=25, azim=-60, size=800, color='#6aa0c8', light=(0.4, -0.6, 0.8), max_edge=None):
@@ -475,6 +528,7 @@ class Solid:
         return self
 
     def stl(self, filename=None):
+        """Write a binary STL file and return this solid. Without a filename, return the STL bytes."""
         mesh = self.meshed().to_mesh()
         tris = mesh.tri_verts
         verts = mesh.vert_properties
@@ -501,6 +555,10 @@ class Solid:
 
 
 class Shape:
+    """A region in the xy plane, possibly disconnected or with holes.
+    `Shape()` is empty. Pass a backend cross section to wrap it directly.
+    Use `+`, `-` and `&` for union, difference and intersection.
+    Use `extrude()` or `revolve()` to turn a profile into a `Solid`."""
     def __init__(self, cross_section = None):
         self.cross_section = _engines.current().empty_shape() if cross_section is None else cross_section
 
@@ -529,15 +587,17 @@ class Shape:
         return Shape(self.cross_section ^ other.cross_section)
     
     def area(self):
+        """Return the filled area, excluding holes."""
         return self.cross_section.area()
 
     def bounds(self):
-        """returns xmin, ymin, xmax, ymax"""
+        """Return `(xmin, ymin, xmax, ymax)`."""
         return self.cross_section.bounds()
 
     def align(self, 
             xmin=None, x=None, xmax=None, 
             ymin=None, y=None, ymax=None):
+        """Translate a bounding-box minimum, midpoint or maximum to a target coordinate on each specified axis."""
         x0, y0, x1, y1 = self.bounds()
         dx, dy = 0, 0
         if xmin is not None: dx = xmin-x0
@@ -549,9 +609,18 @@ class Shape:
         return self.move(dx, dy)
 
     def decompose(self):
+        """Return a list of connected shapes, each with its own holes."""
         return [Shape(p) for p in self.cross_section.decompose()]
 
     def extrude(self, height, fn=0, twist=0, scale_top=(1,1), center=False):
+        """Make a `Solid` by pulling the shape along +z. `center=True` puts
+        half the height below z=0. `twist` rotates the top in degrees and
+        `scale_top` scales it in x and y about the origin. Increase `fn` for
+        more intermediate layers as the profile twists.
+
+        ```py
+        post = square(8, 8, center=True).extrude(30, twist=90, fn=24)
+        ```"""
         s = Solid(*_names.tag(self.cross_section.extrude(
             height,
             n_divisions=fn,
@@ -561,6 +630,7 @@ class Shape:
         return s.move(z=-height/2) if center else s
     
     def extrude_to(self, other, height, center=False):
+        """Join this profile at z=0 to `other` at `height`. Each must be one polygon without holes. For more layers see `loft()`."""
         polys1 = self.to_polygons()
         assert len(polys1) == 1, 'extrude_to only supports simple polygons'
         verts1 = np.pad(polys1[0], [[0,0],[0,1]], constant_values=0)
@@ -601,6 +671,7 @@ class Shape:
         return s.move(z=-height/2) if center else s
     
     def refine_to_length(self, l):
+        """Subdivide polygon edges into segments no longer than `l`. Use a positive length."""
         def refine_poly(p, l):
             pts = []
             for i in range(0, len(p)):
@@ -616,21 +687,35 @@ class Shape:
         return polygons(polys, 'positive')
 
     def hull(self, *others):
+        """Return the convex hull of this shape and any additional shapes."""
         return hull2d(self, *others)
     
     def is_empty(self):
+        """Whether this shape has no contours."""
         return self.cross_section.is_empty()
 
     def mirror(self, x=0, y=0):
+        """Reflect across the line through the origin with normal `(x, y)`. Use `y=1` to flip y."""
         return Shape(self.cross_section.mirror((x, y)))
 
     def num_contour(self):
+        """Count closed contours, including holes."""
         return self.cross_section.num_contour()
 
     def num_vert(self):
+        """Count vertices across all contours."""
         return self.cross_section.num_vert()
 
     def offset(self, delta, join_type='miter', miter_limit=2, circular_segments=0):
+        """Expand by `delta` or shrink with a negative value. Holes change in
+        the opposite direction. Choose `miter`, `square` or `round` joins.
+        `miter_limit` caps corner extension relative to the offset distance;
+        `circular_segments` sets segments per circle for round joins.
+
+        ```py
+        outline = square(20, 10).offset(2, 'round')
+        wall = (outline - outline.offset(-1)).extrude(6)
+        ```"""
         kinds = {'round': manifold3d.JoinType.Round, 'miter': manifold3d.JoinType.Miter, 'square': manifold3d.JoinType.Square}
         if join_type not in kinds: raise ValueError(f'{join_type=}')
         join_type = kinds[join_type]
@@ -639,6 +724,13 @@ class Shape:
         ))
 
     def revolve(self, z=360, fn=0):
+        """Spin the profile about its y axis through `z` degrees. In the result,
+        x is radius and y becomes height along z. Use the positive-x half-plane.
+        `fn` sets the mesh segment count.
+
+        ```py
+        torus = circle(r=2).move(x=8).revolve()
+        ```"""
         m = self.cross_section.revolve(
             circular_segments=fn,
             revolve_degrees=z,
@@ -659,38 +751,49 @@ class Shape:
         return self.move(-ox, -oy).rotate(z).move(ox, oy)
     
     def scale(self, x=1, y=1):
+        """Scale about the origin by independent x and y factors."""
         return Shape(self.cross_section.scale((x, y)))
 
     def simplify(self, eps):
+        """Remove redundant contour vertices within the distance tolerance `eps`."""
         return Shape(self.cross_section.simplify(eps))
 
     def to_polygons(self):
+        """Return one array of (x, y) points per contour, including holes. Curves become segments."""
         return self.cross_section.to_polygons()
 
     def transform(self, matrix):
+        """Apply a 2×3 affine matrix. The last column is the translation."""
         return Shape(self.cross_section.transform(matrix))
 
     def move(self, x=0, y=0):
+        """Translate by `(x, y)`."""
         return Shape(self.cross_section.translate((x,y)))
 
     def warp(self, xy_map_func):
+        """Map each vertex through `xy_map_func(point)`, which returns a new (x, y) pair."""
         return Shape(self.cross_section.warp(xy_map_func))
 
     def warp_batch(self, xy_map_func):
+        """Batch version of `warp()` for (N, 2) arrays. manifold3d 3.5 can ignore the return value; prefer `warp()`."""
         return Shape(self.cross_section.warp_batch(xy_map_func))
     
 
 
 def get_circular_segments(radius):
+    """Return the current automatic segment count for a circle of this radius."""
     return manifold3d.get_circular_segments(radius)
 
 def set_circular_segments(nseg):
+    """Override automatic circle resolution globally. Pass 0 to restore angle and edge length limits."""
     manifold3d.set_circular_segments(nseg)
 
 def set_min_circular_angle(degrees):
+    """Set the minimum angle per segment, in degrees. Smaller angles allow finer circles."""
     manifold3d.set_min_circular_angle(degrees)
 
 def set_min_circular_edge_length(length):
+    """Set the minimum segment length for automatic resolution. Smaller values allow finer small circles."""
     manifold3d.set_min_circular_edge_length(length)
 
 def _flat(items):
@@ -736,55 +839,101 @@ def intersection(*items):
     return _batch(items, manifold3d.OpType.Intersect)
 
 def hull(*solids):
+    """The smallest convex `Solid` enclosing all the supplied solids. Pass them as separate arguments."""
     e = _engines.of(solids[0].manifold)
     return Solid(*_names.whole(e.hull([s.manifold for s in solids]), 'hull'))
 
 def hull_points(points):
+    """Build a convex `Solid` enclosing the supplied (x, y, z) points."""
     return Solid(*_names.whole(_engines.current().hull_points(points), 'hull'))
 
 def hull2d(*shapes):
+    """The smallest convex `Shape` enclosing all the supplied shapes.
+    OpenCascade supports lines and circular arcs here, not general curves.
+
+    ```py
+    end = circle(d=6)
+    slot = hull2d(end, end.move(x=20))
+    ```"""
     e = _engines.of(shapes[0].cross_section)
     return Shape(e.hull_shapes([s.cross_section for s in shapes]))
 
 def hull2d_points(points):
+    """Build a convex `Shape` enclosing the supplied (x, y) points."""
     return Shape(_engines.current().hull_points_2d(points))
 
 def cube(x=1, y=1, z=1, center=False):
+    """A box with side lengths `x`, `y`, `z`. Its minimum corner is at the
+    origin unless `center=True`, which puts the center there instead.
+
+    Face names: `left` / `right` along x, `front` / `back` along y and
+    `bottom` / `top` along z, in order of increasing coordinate."""
     return Solid(*_names.tag(_engines.current().cube(x, y, z, center), 'cube', _names.cube_sides))
 
 def cylinder(h=1, d=1, r=None, center=False, fn=0, outer=False):
+    """A cylinder along +z, from 0 to `h`, or from `-h/2` to `h/2` if centered.
+    Give the diameter `d` or a positive radius `r`, which takes precedence.
+
+    On a mesh, `fn` sets the side count (0 for automatic). By default the
+    corners lie on the circle. Use `outer=True` to put the flats on the
+    circle instead, so a round shaft fits through a polygonal hole.
+
+    ```py
+    washer = cylinder(h=2, d=20) - cylinder(h=2, d=8, outer=True)
+    ```"""
     r = r or d/2
     return Solid(*_names.tag(_engines.current().conic(h, r, r, center, fn, outer), 'cylinder', _names.ends))
 
 def conic(h=1, d1=1, d2=1, r1=None, r2=None, center=False, fn=0, outer=False):
+    """A cone or frustum along +z. Set the bottom size with `d1` or `r1`
+    and the top with `d2` or `r2`. Use `d2=0` for a point. Centering and
+    mesh resolution work as in `cylinder()`.
+
+    ```py
+    countersink = conic(h=3, d1=4, d2=10)
+    ```"""
     return Solid(*_names.tag(_engines.current().conic(h, r1 or d1/2, r2 or d2/2, center, fn, outer), 'conic', _names.ends))
 
 def sphere(d=1, r=None, fn=0):
+    """A ball centered at the origin. Give diameter `d` or radius `r`. On a mesh, `fn` sets equatorial resolution."""
     return Solid(*_names.whole(_engines.current().sphere(r or d/2, fn), 'sphere'))
 
 def circle(d=1, r=None, fn=0, outer=False):
+    """A disk at the origin. Diameter, radius, segment count and `outer` work as in `cylinder()`."""
     return Shape(_engines.current().circle(r or d/2, fn, outer))
 
 def ellipse(x=2, y=1, fn=0):
-    """An ellipse that is x wide and y high, round (0, 0)"""
+    """An ellipse centered at the origin with full width `x` and height `y`."""
     return Shape(_engines.current().ellipse(x, y, fn))
 
 def square(x=1, y=1, center=False):
+    """A rectangle from (0, 0) to (x, y), or centered on (0, 0) with `center=True`."""
     return Shape(_engines.current().square(x, y, center))
 
 def polygon(points, fill_rule='even_odd'):
-    """A Shape from its corners, in order. An arc(), bezier() or spline() between 
-    two of them is a curve, as in polygon([(0, 0), (10, 0), arc((10, 5), (5, 10), 5), (0, 10)])"""
+    """Close a contour of (x, y) points to make a `Shape`. Mix in `arc()`,
+    `bezier()` or `spline()` segments. A straight line joins each pair of
+    consecutive endpoints that differ. See `polygons()` for fill rules.
+
+    ```py
+    tab = polygon([(0, 0), (20, 0), arc((20, 5), (15, 10), r=5), (0, 10)])
+    ```"""
     return polygons([points], fill_rule)
 
 def polygons(outlines, fill_rule='even_odd'):
-    """One Shape from many outlines, where one inside another is a hole"""
+    """Make one `Shape` from several contours in the format of `polygon()`.
+
+    - `even_odd`: fill where the winding count is odd. Nested loops make holes.
+    - `non_zero`: fill wherever the signed winding count isn't zero.
+    - `positive` or `negative`: fill only where the count has that sign.
+      Counterclockwise loops count as positive."""
     rules = {'even_odd': manifold3d.FillRule.EvenOdd, 'negative': manifold3d.FillRule.Negative, 
         'non_zero': manifold3d.FillRule.NonZero, 'positive': manifold3d.FillRule.Positive}
     if fill_rule not in rules: raise ValueError(f'{fill_rule=}')
     return Shape(_engines.current().polygons(outlines, rules[fill_rule]))
 
 def cross_section(solid, z=0):
+    """Return the `Shape` cut by the horizontal plane at `z`. For tilted planes use `Solid.section()`."""
     return Shape(solid.manifold.slice(z))
 
 def loft(shapes, heights, match='arc'):
@@ -892,10 +1041,20 @@ def sweep(shape, path, twist=0, closed=False, x_axis=None):
     return Solid(*_names.tag(m, 'sweep', _names.sweep_ends(p, t)))
 
 def text(t, size=10, font="Helvetica", fn=8):
+    """Return glyph outlines as a `Shape`, with y pointing up. `size` is the
+    font size, not the measured letter height. `fn` controls subdivisions
+    per Bézier segment. Requires both the `text` and `svg` extras."""
     polys = svg2outlines(text2svg(t, size=size, font=font), fn=fn)
     return polygons(polys).mirror(y=1)
 
 def threads(d=8, h=8, pitch=1, depth_ratio=0.6, trap_scale=1, starts=1, fn=0, pitch_fn=8, lefty=False):
+    """A threaded mesh of outside diameter `d` and height `h`, along +z.
+    The radial depth is `depth_ratio * pitch`. One turn advances by
+    `starts * pitch`. Set `lefty=True` for a left-hand thread.
+
+    `trap_scale=1` gives a triangular profile; larger values flatten the
+    crests and roots. `fn` controls resolution around the axis and `pitch_fn`
+    controls subdivisions per pitch along it. Returns a manifold solid."""
     fn = fn or get_circular_segments(d/2)
     d2 = d - depth_ratio * 2 * pitch
     poly = CrossSection.circle(d/2, fn)
@@ -961,6 +1120,7 @@ def level_set(sdf, bounds, edge_length, level=0, tolerance=-1):
     return Solid(*_names.whole(Manifold.level_set(sdf, list(bounds), edge_length, level, tolerance), 'level_set'))
 
 def load_stl(filename=None, data=None):
+    """Read a binary STL file or its bytes (`data`) into a manifold `Solid`. ASCII STL is not supported."""
     if data is None:
         with open(filename, 'rb') as f:
             data = f.read()

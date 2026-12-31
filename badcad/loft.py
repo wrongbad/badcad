@@ -4,6 +4,7 @@ import numpy as np
 # which walk the perimeters of both such that
 # distance between each pair is minimized
 def polygon_nearest_alignment(va, vb):
+    """Walk two polygon arrays together, returning pairs of vertex indices for stitching their boundaries."""
     dist = lambda x: np.sum(x ** 2, axis=-1)
     j0 = np.argmin(dist(vb - va[0]))
     i0 = np.argmin(dist(va - vb[j0]))

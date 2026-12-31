@@ -2,6 +2,7 @@ import numpy as np
 
 
 def triangle_normals(verts, tris):
+    """Return an (N, 3) array of unit normals from vertex positions and triangle indices, following the winding order."""
     a = verts[tris[:,1]] - verts[tris[:,0]]
     b = verts[tris[:,2]] - verts[tris[:,1]]
     tnormals = np.cross(a, b)

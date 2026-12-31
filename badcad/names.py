@@ -559,23 +559,15 @@ SHARP = 40      # degrees. Faces that bend less than this into each other look l
 
 
 class Faces:
-    """
-    A choice of faces. It is a query, which remembers what it was picked from 
-    and not where that is, so any solid that was made from it can answer it:
-    `part.faces(plate.faces.top)`, or `part.edges(foot)` for edges.
+    """A selection made through `solid.faces`. Queries remember their source,
+    so they can also find the surviving faces in a derived solid.
 
-    a | b           the faces of both
-    a & b           the edges where faces of a meet faces of b
-    a @ 5           the edges round these faces, with a size of 5 on them. See Edges
-    a.sharp(30)     the edges within these faces that bend by more than 30 degrees
-    a.near(x,y,z)   the one connected piece that is nearest to a point
+    - `a | b`: faces in either selection.
+    - `a & b`: edges where the two selections meet.
+    - `a @ size`: edges around these faces with a fillet or chamfer size.
 
-    Faces that were all picked from one solid are also looked up there:
-
-    a.names         full names
-    a.triangles     their corners, (n, 3, 3), in a manifold solid
-    a.surfaces      what each one is, such as a cylinder and its radius, in an exact solid
-    """
+    For queries spanning several bodies, call `part.faces(query)` before
+    reading `names`, `triangles` or `surfaces`."""
     def __or__(self, other):
         if isinstance(other, Edges): return _Either(self, other)
         return _BothFaces(self, other) if isinstance(other, Faces) else NotImplemented
@@ -588,9 +580,11 @@ class Faces:
         return _Sized(self, size)
 
     def near(self, x=0, y=0, z=0):
+        """Select the connected patch closest to `(x, y, z)`."""
         return _NearFace(self, (x, y, z))
 
     def sharp(self, angle=SHARP):
+        """Select edges within these faces that bend more than `angle` degrees."""
         return _Sharp(self, angle)
 
     def _look(self):
@@ -617,17 +611,20 @@ class Faces:
 
     @property
     def names(self):
+        """Sorted list of unique, fully qualified face names."""
         s, mask = self._look()
         return sorted({'.'.join(s.paths[i]) for i in np.unique(s.surface[mask])})
 
     @property
     def triangles(self):
+        """Selected triangle corners as an (N, 3, 3) array. Manifold only."""
         s, mask = self._look()
         _mesh_only(s.body, 'faces.triangles')
         return s.verts[s.tris[mask]]
 
     @property
     def surfaces(self):
+        """Descriptions of the selected exact surfaces, such as cylinder radii. OpenCascade only."""
         s, mask = self._look()
         if not _exact(s.body):
             raise _engines.EngineError('a manifold solid has only flat triangles. Use faces.triangles')
@@ -754,20 +751,15 @@ class _NearFace(Faces):
 
 
 class Edges:
-    """
-    A choice of edges. It is only a query, and a solid has the edges that 
-    answer it: `part.edges(query)`
+    """An edge query. Use `part.edges(query)` to get paths, or pass the
+    query directly to `part.fillet()` or `part.chamfer()`.
 
-    a | b           the edges in either
-    a & b           the edges in both
-    a.near(x,y,z)   only the one path that is nearest to a point
-    a @ 5           the same edges, with a size for fillet() and chamfer()
+    - `a | b`: edges selected by either query.
+    - `a & b`: edges selected by both queries.
+    - `a @ size`: set a size for both sides of each edge.
 
-    Faces can take part too, and then stand for the edges round them. A size on 
-    faces is for their own side of each edge, and one on edges is for both sides:
-    x.faces.top @ 5 & x.faces.front @ 2 is one edge, with 5 on the top and 2 on 
-    the front. Where a and b both have a size for one side, that of b counts.
-    """
+    Faces in an edge query stand for their boundaries. A size assigned to
+    faces applies only on their side. Later sizes override earlier ones."""
     _sized = False      # whether there is a size anywhere in it
 
     def __or__(self, other):
@@ -792,6 +784,7 @@ class Edges:
         return edges, np.full(len(edges), np.nan), np.zeros(len(edges), bool)
 
     def near(self, x=0, y=0, z=0):
+        """Keep the edge path nearest to `(x, y, z)`."""
         return _NearEdge(self, (x, y, z))
 
     def _paths(self, solid):
@@ -1016,24 +1009,25 @@ def _chain(edges, which=False):
 
 
 class EdgePath:
-    """
-    points: (n, 3) corners along the edge, in order. A closed path doesn't
-            repeat its first point. The first faces of the `&` are on the left,
-            seen from outside
-    closed: whether the last point is joined to the first
-    """
+    """One path returned by `Solid.edges()`. `points` is an (N, 3) array
+    in traversal order. If `closed`, the last point connects back to the
+    first without repeating it. For `a & b`, faces from `a` lie on the
+    left when viewed from outside."""
     def __init__(self, points, closed, vertices=None):
         self.points, self.closed, self.vertices = points, closed, vertices
 
     def segments(self):
+        """Return arrays of segment starts and ends, including the closing segment if present."""
         p = self.points
         return (p, np.roll(p, -1, axis=0)) if self.closed else (p[:-1], p[1:])
 
     def length(self):
+        """Sum the lengths of all segments."""
         a, b = self.segments()
         return float(np.linalg.norm(b - a, axis=1).sum())
 
     def distance(self, point):
+        """Shortest distance from a 3D point to any segment of the path."""
         a, b = self.segments()
         return float(_distance(np.array(point, float), np.stack((a, b, b), axis=1)).min())
 

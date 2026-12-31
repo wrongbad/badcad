@@ -19,9 +19,13 @@ class EngineError(ValueError):
     """One engine can't do what was asked, though another may"""
 
 def engine(name=None):
-    """Picks the engine for all primitives made from now on: 'manifold' or 
-    'opencascade'. Returns the name of the one before. With no name, it only tells 
-    which one it is now. The environment variable BADCAD_ENGINE sets the first one"""
+    """With no argument, return the current engine name. Pass `'manifold'`
+    (triangle meshes) or `'opencascade'` (exact surfaces, optional extra)
+    to switch engines and return the previous name. `BADCAD_ENGINE` sets
+    the initial choice, defaulting to `'manifold'`.
+
+    Switching affects new primitives, not existing bodies. To combine
+    solids from different engines, convert the exact one with `meshed()`."""
     global _name
     if name is None: return _name
     if name not in ENGINES: raise ValueError(f'no engine {name!r}. There are: {", ".join(ENGINES)}')

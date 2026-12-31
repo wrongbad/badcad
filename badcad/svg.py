@@ -2,6 +2,7 @@ from io import BytesIO
 from badcad.path import PolyPath
 
 def svg2polygons(svg, fn=8, autoclose=True):
+    """Read SVG bytes into polygon outlines. `fn` subdivides Béziers. By default close the final open subpath of each path. Requires `svgelements`."""
     from .engines.manifold import flats
     return [flats(p) for p in svg2outlines(svg, fn, autoclose)]
 
@@ -36,6 +37,7 @@ def svg2outlines(svg, fn=8, autoclose=True):
 
 
 def shape2svg(shape, unit=''):
+    """Return SVG text for the polygonal contours of a shape. Append `unit` to the width and height."""
     b = [*shape.bounds()]
     b[2] -= b[0]
     b[3] -= b[1]

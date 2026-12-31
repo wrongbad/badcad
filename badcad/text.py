@@ -2,6 +2,7 @@
 from io import BytesIO
 
 def text2svg(text, size=10, font="Helvetica"):
+    """Render glyph outlines to SVG bytes with Cairo. Use `text()` for a ready-to-extrude shape."""
     import cairo
     from io import BytesIO
 
