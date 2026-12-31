@@ -292,14 +292,6 @@ Solid(x 0..40, y 0..30, z 0..20, volume 10382.3)
 Solid(x 0..40, y 0..30, z 0..20, volume 10319.6)
 ```
 
-# motivation
-
-to escape openscad syntax - op wrapping and nesting is an editing nightmare compared to `A + B.move(...) - C` style
-
-to escape openscad render times - manifold lib is 1000x faster for high-poly boolean ops
-
-to enable easier prototyping of mesh algorithms in the CAD environment
-
 # credits
 
 most of the hard work is done by
