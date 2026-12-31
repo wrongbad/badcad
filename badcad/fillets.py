@@ -180,6 +180,7 @@ class _Net:
         for h, v in enumerate(self.start.tolist()): self.at.setdefault(v, []).append(h)
         self._follow_creases()
         self._find_ends()
+        self.rims = None
         self.next_to = {}
         for (f, g), hs in self.shared.items():
             if not all(self.wall[h] for h in hs): self.next_to.setdefault(f, []).append(g)
@@ -197,6 +198,32 @@ class _Net:
         far = np.zeros(len(hs))
         np.maximum.at(far, which, np.linalg.norm(x, axis=2).max(1))
         return far
+
+    def clear(self, h, reach):
+        """
+        Where the face beside edge h has nothing but its own flat facet for that far from the edge. Gives a function that
+        tells it for distances along the edge, with a margin
+        """
+        if self.rims is None:
+            hs = np.flatnonzero((self.facet[np.arange(len(self.twin))//3] != self.facet[self.twin//3]) | self.wall)
+            hs = hs[np.argsort(self.facet[hs//3], kind='stable')]
+            self.rims = hs, self.facet[hs//3]
+        hs, of = self.rims
+        f = self.facet[h//3]
+        hs = hs[np.searchsorted(of, f):np.searchsorted(of, f, side='right')]
+        at, d = self.P[self.start[h]], _unit(self.P[self.end[h]] - self.P[self.start[h]])
+        inward = np.cross(self.n[h//3], d)
+        a, b = self.P[self.start[hs]] - at, self.P[self.end[hs]] - at
+        # the part of each rim that is that near to the edge, but not on the line of the edge itself
+        y0, y1, low = a @ inward, b @ inward, ROUND*self.job.r
+        rise = np.where(y1 == y0, 1, y1-y0)
+        t0, t1 = ((np.where(y1 == y0, z, y) - y0)/rise for y, z in ((low, -np.inf), (reach, np.inf)))
+        t0, t1 = np.clip(np.minimum(t0, t1), 0, 1), np.clip(np.maximum(t0, t1), 0, 1)
+        near = (np.maximum(y0, y1) > low) & (np.minimum(y0, y1) < reach)
+        x0, x1 = a @ d, b @ d
+        u, w = (x0 + (x1-x0)*t for t in (t0, t1))
+        first, last = np.minimum(u, w)[near], np.maximum(u, w)[near]
+        return lambda x, margin: ~((x[:, None] > first - margin) & (x[:, None] < last + margin)).any(1)
 
     def _follow_creases(self):
         """Where the chosen edges turn a corner, a shallow crease that runs into it ends a face too"""
@@ -617,6 +644,15 @@ class _Job:
                 return split(t, x, (t+u)/2, z) + split((t+u)/2, z, u, y)
             eps = min(ROUND*r/length, FINE)
             ts = np.linspace(0, 1, int(np.ceil(length/self.step)) + 1)
+            if len(ts) > 3:
+                # Along flat faces nothing changes, so that the slices at both ends of a clear stretch are enough
+                level = min(na[i] @ nb[i], a0 @ b0, a1 @ b1)
+                reach = (r + r*np.sqrt(max(0, 1 - level)/max(1 + level, ROUND)))*(1 + FINE)
+                lean = min(t0 @ d[i], t1 @ d[i])    # a slice that leans meets the face further along
+                margin = self.step + reach*np.sqrt(max(0, 1 - lean**2))/max(lean, ROUND)
+                clear = net.clear(h, reach)(ts*length, margin) & net.clear(twins[i], reach)(length - ts*length, margin)
+                clear[[0, len(ts)//2, -1]] = False
+                ts = ts[~(clear & np.r_[True, clear[:-1]] & np.r_[clear[1:], True])]
             row = [at(t) for t in ts]
             facets = lambda s: (s['fa'], s['fb'])
             if self.follow and last and facets(last) != facets(row[0]): out.append(last)

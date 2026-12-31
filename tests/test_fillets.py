@@ -397,6 +397,45 @@ def test_margins_do_not_matter():
             assert np.allclose(got, want, rtol=1e-3), (name, times, np.subtract(got, want))
 
 
+# long edges
+
+def slices_of(part, query, r, how='fillet', everywhere=False):
+    """The part with a fillet, and how many slices were worked out. `everywhere` has them close together all along"""
+    section, clear, count = fillets._Job.section, fillets._Net.clear, []
+    def counted(*args):
+        count.append(1)
+        return section(*args)
+    try:
+        fillets._Job.section = counted
+        if everywhere: fillets._Net.clear = lambda net, h, reach: lambda x, margin: np.zeros(len(x), bool)
+        return getattr(part, how)(query, r, fn=64), len(count)
+    finally:
+        fillets._Job.section, fillets._Net.clear = section, clear
+
+def test_long_edges_need_few_slices():
+    """Only where something is near the edge. The result is the same as with slices all along"""
+    board = cube(300, 60, 30)
+    edge = board.faces.top & board.faces.front
+    for length in (100, 1000):
+        long = cube(length, 60, 30)
+        assert slices_of(long, long.faces.top & long.faces.front, 1)[1] < 20
+    def drill(y, z=0): return cylinder(d=1.5, h=100, center=True, fn=24).move(150.3, y, z)
+    wall = cylinder(r=30, h=60, fn=64).move(120, 33, 0)
+    plate = square(194, 94, center=True).offset(3, 'round').extrude(12)
+    for part, query, most in (
+            (board - drill(1), edge, 60), (board - drill(3.9), edge, 60), (board - drill(6.5), edge, 60), (board - drill(9), edge, 20),
+            (board - drill(0).rotate(x=90).move(0, 0, 26), edge, 60),
+            (board - cube(3, 90, 4).move(77.7, -5, 28), edge, 60),
+            (board + wall, edge, 200),
+            (plate, plate.faces.top & plate.faces.side, 400)):
+        for how in ('fillet', 'chamfer'):
+            new, few = slices_of(part, query, 3, how)
+            same, many = slices_of(part, query, 3, how, True)
+            assert few < most < many, (few, most, many)
+            assert (new.manifold - same.manifold).volume() + (same.manifold - new.manifold).volume() < 1e-6, (how, few, many)
+            assert shape(new) == shape(same)
+
+
 # names
 
 def test_names():
