@@ -59,13 +59,6 @@ a - b    # cut
 
 every step returns a new solid, so they chain
 
-```py
-deathstar = sphere(r=1) - sphere(r=0.5).move(1.2, 0, 0)
-deathstar.rotate(y=-45, z=45).stl('deathstar.stl')
-```
-
-![deathstar](img/deathstar.png)
-
 # 2d to 3d
 
 ```py
@@ -80,17 +73,6 @@ spring = sweep(circle(d=2.5), helix)
 
 ![extrude, revolve, loft and sweep](img/sweeps.png)
 
-`extrude_to` finds the shortest way from one outline to another
-
-```py
-plus  = square(3, 1, center=True) + square(1, 3, center=True)
-p_lil = plus.offset(-0.4, 'round')
-p_big = plus.offset(+0.4, 'round')
-p_big.extrude_to(p_lil, 1)
-```
-
-![plus](img/plus.png)
-
 ```py
 head = circle(r=5, fn=6).offset(1, 'round').extrude(4)
 head = head.fillet((head.faces.top | head.faces.bottom) & head.faces.side, 0.8)
@@ -103,7 +85,7 @@ bolt.align(x=0, y=0, z=0).rotate(x=-60)
 ```py
 t = text('yo', font='monospace')
 yo = t.offset(1, 'round').extrude(2) - t.extrude(2)
-yo.fillet(yo.faces.top & yo.faces.side, 0.4)
+yo.chamfer(yo.faces.top & yo.faces.side, 0.4)
 ```
 
 ![text](img/txt.png)

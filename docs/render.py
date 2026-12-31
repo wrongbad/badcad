@@ -32,8 +32,6 @@ LINE = (.17, .15, .10)
 VIEWS = {
     'hero':     (1000, 720, [('part', dict(turn=-32, tilt=30))]),
     'booleans': (1000, 330, [('a + b', {}), ('a & b', {}), ('a - b', {})]),
-    'plus':     (640, 420, [('_', dict(turn=-25, tilt=48))]),
-    'deathstar': (640, 420, [('_', dict(turn=112, tilt=22))]),
     'sweeps':   (1000, 300, [('twist', dict(tilt=25)), ('hook', dict(turn=-20, tilt=45)), ('duct', dict(tilt=25)), ('spring', dict(tilt=20))]),
     'bolt':     (640, 420, [('_', dict(turn=30, tilt=20))]),
     'txt':      (640, 420, [('_', dict(turn=-12, tilt=62))]),
