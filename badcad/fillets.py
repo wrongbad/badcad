@@ -894,8 +894,9 @@ class _Job:
         found = []
         for h, out, far, stay in zip((ha, hb), (na, nb), net.two(ha), rest):
             side = _Side(net, h, p, tan)
-            side.reach(far)
-            while not side.done and np.linalg.norm(np.cross(side.points[-1] - p, edge)) < far: side.reach(2*side.length)
+            past = far + 4*FINE*self.r    # so that a crease just there is seen
+            side.reach(past)
+            while not side.done and np.linalg.norm(np.cross(side.points[-1] - p, edge)) < past: side.reach(2*side.length)
             real = side.length
             if side.done and (ends & net.wall_ends[side.wall] or (sign > 0 and not stay)): side.go_on(2*far, self.r)
             x, way, length = side.out_to(far, edge)
@@ -977,8 +978,9 @@ class _Job:
                     near = self.follow or max(abs(x['la']-y['la']), abs(x['lb']-y['lb'])) < self.step
                     near = near and all(net.linked(v, w) for v, w in pairs)
                 if near or (u-t)*length < (ROUND*r if self.flat else self.step/32): return [x]
-                z = at((t+u)/2)
-                return split(t, x, (t+u)/2, z) + split((t+u)/2, z, u, y)
+                w = t + (u-t)*(self.crossing(net, x, y) if self.flat else .5)
+                z = at(w)
+                return split(t, x, w, z) + split(w, z, u, y)
             eps = min(ROUND*r/length, FINE)
             ts = np.linspace(0, 1, int(np.ceil(length/self.step)) + 1)
             if len(ts) > 3:
@@ -996,6 +998,7 @@ class _Job:
             last = row[-1]
             for j in range(len(ts)-1): out += split(ts[j], row[j], ts[j+1], row[j+1])
         if not closed or self.follow and facets(last) != facets(out[0]): out.append(last)
+        if self.flat: return self.paired(net, out, closed)
         return out if self.follow else self.straightened(out)
 
     def straightened(self, slices):
@@ -1004,9 +1007,107 @@ class _Job:
         for i in range(1, len(V)-1):
             x, y, z = V[keep[-1]], V[i], V[i+1]
             u = np.linalg.norm(y[9:]-x[9:])/max(np.linalg.norm(z[9:]-x[9:]), 1e-300)
-            bent = abs(x + (z-x)*u - y).max() > ROUND*self.r
-            if bent or self.flat and self.twist(slices[keep[-1]], slices[i+1]) > self.sagitta: keep.append(i)
+            if abs(x + (z-x)*u - y).max() > ROUND*self.r: keep.append(i)
         return [slices[i] for i in keep] + slices[-1:]
+
+    # the slices of a chamfer
+
+    def crossing(self, net, x, y):
+        """
+        Where between two slices a rim goes over the crease between two facets, from 0 to 1. Within a facet it is nearly 
+        straight, so it is where the line from the one to the other would cross
+        """
+        for f, z in ('fa', 'a'), ('fb', 'b'):
+            if not x[f] or not y[f] or len(x[f]) + len(y[f]) != 2 or (x[f][0], y[f][0]) not in net.shared: continue
+            f, g = x[f][0], y[f][0]
+            # how far each is from the plane of the other facet. On the crease, that is 0 for both
+            off = abs((x[z] - net.point[g]) @ net.normal[g]), abs((y[z] - net.point[f]) @ net.normal[f])
+            if min(off) > ROUND**2*self.r: return min(max(off[0]/sum(off), .02), .98)
+        return .5
+
+    def bends(self, net, points, ways, facets=None):
+        """
+        Which of the points on a rim it has to go through: where it comes to another facet, and where it bends. Those on
+        a crease are moved right onto it, or each near miss would leave a sliver
+        """
+        n, keep, creases = len(points), {0, len(points)-1}, set()
+        def onto(i, pair):
+            normal = np.array([net.normal[f] for f in pair])
+            off = np.array([net.normal[f] @ (net.point[f] - points[i]) for f in pair])
+            move = np.linalg.lstsq(normal, off, rcond=ROUND)[0]
+            if np.linalg.norm(move) > 20*FINE*self.r: return False
+            if 0 < i < n-1:
+                points[i] += move
+                creases.add(i)
+            return True
+        other = lambda f, g: f != g and not (f and g and any(net.same(x, y) for x in f for y in g))
+        for i in range(1, n if facets else 0):
+            f, g = facets[i-1], facets[i]
+            if other(f, g):
+                pair = (f[0], g[0]) if f and g and len(f) + len(g) == 2 and (f[0], g[0]) in net.shared else None
+                if not pair or not (onto(i, pair) or onto(i-1, pair)): keep |= {i-1, i}
+            elif g and len(g) == 2 and i < n-1 and other(f, facets[i+1]) and not onto(i, g): keep.add(i)
+        keep = sorted(keep | creases)
+        todo, out = list(zip(keep, keep[1:])), set(keep)
+        while todo:
+            i, j = todo.pop()
+            if j < i+2: continue
+            x, d = points[i+1:j], points[j] - points[i]
+            away = np.linalg.norm(x - points[i] - _along(points[i], d, x)[:, None]*d, axis=1)
+            k = i + 1 + int(away.argmax())
+            # from one crease to the next the rim is straight, unless the edge really turns there
+            off = ROUND*self.r if facets is None else self.sagitta if not {i, j} <= creases else max(self.sagitta, .01*self.r)
+            if away.max() > off:
+                out.add(k)
+                todo += [(i, k), (k, j)]
+        done = [0]    # and it only goes forward
+        for i in sorted(out)[1:]:
+            ahead = lambda k: (points[i] - points[k]) @ ways[i] > ROUND*self.r
+            if i == n-1:
+                while len(done) > 1 and not ahead(done[-1]): done.pop()
+            elif not ahead(done[-1]): continue
+            done.append(i)
+        return done
+
+    def paired(self, net, slices, closed):
+        """
+        As few slices as will do. Both rims and the edge are lines that bend in their own places. Where those are close 
+        together, one slice goes through all of them, though it is then not quite square to the edge
+        """
+        if closed: slices = slices + slices[:1]
+        lines = {z: np.array([s[z] for s in slices]) for z in 'pab'}
+        T = np.r_[0, np.cumsum(np.linalg.norm(np.diff(lines['p'], axis=0), axis=1))]
+        ways = [s['tan'] for s in slices]
+        bends = {z: self.bends(net, lines[z], ways, [s['f'+z] for s in slices] if z != 'p' else None) for z in 'pab'}
+        room = {z: np.minimum(np.diff(T[bends[z]])[:-1], np.diff(T[bends[z]])[1:]) for z in 'pab'}
+        room = {(z, i): min(.6*x, self.r/2) for z in 'pab' for i, x in zip(bends[z][1:-1], room[z])}
+        groups = [{}]
+        for x, z, i in sorted((T[i], z, i) for z in 'pab' for i in bends[z][1:-1]):
+            q = groups[-1]
+            if z in q or q and x - min(T[j] for j in q.values()) > min(room[y] for y in [(z, i), *q.items()]): groups.append(q := {})
+            q[z] = i
+        # Each slice has its own place on each line. Where a line has no bend of its own, that is between its bends
+        groups = [dict.fromkeys('pab', 0), *(q for q in groups if q), dict.fromkeys('pab', len(T)-1)]
+        X = np.array([np.mean([T[i] for i in q.values()]) for q in groups])
+        places = {z: np.interp(X, *zip(*[(x, T[q[z]]) for x, q in zip(X, groups) if z in q])) for z in 'pab'}
+        def slice_(x, place):
+            p, a, b = (np.array([np.interp(at, T[bends[z]], y) for y in lines[z][bends[z]].T]) for z, at in zip('pab', place))
+            return x, place, {**slices[int(abs(T - x).argmin())], 'p': p, 'a': a, 'b': b, 'c': (a+b)/2, 'arc': np.array([a, b])}
+        rows = [slice_(x, np.array(place)) for x, *place in zip(X, *(places[z] for z in 'pab'))]
+        out = rows[:1]
+        for y in rows[1:]:
+            todo = [y]
+            while todo:    # and more of them where the flat is twisted
+                x, y = out[-1], todo[-1]
+                if self.twist(x[2], y[2]) < self.sagitta or y[0] - x[0] < self.step/32: out.append(todo.pop())
+                else: todo.append(slice_((x[0]+y[0])/2, (x[1]+y[1])/2))
+        bulge = np.array([s['bulge'] for s in slices])
+        X = [x for x, *_ in out]
+        for i, (x, _, s) in enumerate(out):
+            near = (T >= X[max(i-1, 0)] - ROUND*self.r) & (T <= X[min(i+1, len(X)-1)] + ROUND*self.r)
+            near[abs(T - x).argmin()] = True
+            out[i] = {**s, 'bulge': bulge[near].max(), 'on': tuple(any(slices[j]['on'][k] for j in np.flatnonzero(near)) for k in (0, 1))}
+        return out[:-1 if closed else None]
 
     def twist(self, x, y):
         """How far two triangles between these slices are from the twisted face that goes straight from each to the other"""

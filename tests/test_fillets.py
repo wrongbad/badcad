@@ -520,6 +520,17 @@ def test_two_sizes_on_round_faces():
     part, joint = pipes(10, 6)
     for a, b in ((3, 1.5), (1.5, 3)): no_fins(flattened(part, joint @ a & joint._a @ b), 1.5)
 
+def test_chamfers_of_round_faces_are_clean():
+    """No folds, and not many more triangles than it takes: a rim bends only where it goes over a crease"""
+    plate, turned = cube(60, 60, 8, center=True), cylinder(r=10, h=40, center=True, fn=64).rotate(x=15)
+    straight, ball = cylinder(r=10, h=40, fn=256), sphere(r=14, fn=96)
+    for part, query, most in (
+            (plate + turned, plate.faces.top & turned.faces.side, 500), (plate - turned, plate.faces.top & turned.faces.side, 500),
+            (plate + straight, plate.faces.top & straight.faces.side, 600), (plate + ball, plate.faces.top & ball.faces, 900),
+            (*pipes(10, 6), 1000), (*pipes(10, 9.5), 1500), (*pipes(10, 10), 300)):
+        new = no_fins(flattened(part, query, 2), 2)
+        assert new.num_tri() - part.num_tri() < most
+
 def test_two_sizes_at_corners():
     box = cube(40, 30, 20)
     f = box.faces
