@@ -1119,5 +1119,6 @@ Engraver(move_speed=200, cut_speed=25).engrave_shape(txt).gcode('hello.gcode')
 - `dxf()` does not read blocks, `ELLIPSE` entities, fit-point splines, or the units of the file.
 - `hull2d()` takes lines and arcs in the `opencascade` engine, but no other curves.
 - A large `offset()` of `text()` in the `opencascade` engine can, rarely, make a shape that fails with an `EngineError` when it is exported as a mesh.
+- A `fillet()` along an outline of very many small curves, such as `text()` after an `offset()`, can crash Python in the `opencascade` engine. Make those in `manifold`.
 - `Solid.set_properties()` does not work. It always raises `ValueError`.
 - `smoothing_threshold` in `display()` does not work correctly. Keep the default, -1.

@@ -4,7 +4,9 @@
 
 jupyter for humans, super lean intuitive python for agents. same code, same objects
 
-![a bearing bracket, with the fillets and chamfers in blue](img/hero.png)
+two engines under one api: fast meshes for 3d prints, or exact curves and STEP files. [which one?](#two-engines)
+
+![a bearing bracket with fillets and chamfers](img/hero.png)
 
 ```py
 from badcad import *
@@ -34,6 +36,8 @@ you point at an edge by what it is: `base.faces.top & wall.faces` is where the t
 pip install "badcad[all] @ git+https://github.com/wrongbad/badcad.git"
 # only numpy and manifold3d, enough for plain scripts
 pip install git+https://github.com/wrongbad/badcad.git
+# with the opencascade engine, for exact shapes and STEP files
+pip install "badcad[opencascade] @ git+https://github.com/wrongbad/badcad.git"
 ```
 
 in jupyter, a solid on the last line of a cell is a 3d preview that you can turn
@@ -88,8 +92,9 @@ p_big.extrude_to(p_lil, 1)
 ![plus](img/plus.png)
 
 ```py
-bolt = threads(d=8, h=16, pitch=1)
-bolt += circle(r=5, fn=6).offset(1, 'round').extrude(4).move(0, 0, 15)
+head = circle(r=5, fn=6).offset(1, 'round').extrude(4)
+head = head.fillet((head.faces.top | head.faces.bottom) & head.faces.side, 0.8)
+bolt = threads(d=8, h=16, pitch=1) + head.move(0, 0, 15)
 bolt.align(x=0, y=0, z=0).rotate(x=-60)
 ```
 
@@ -97,7 +102,8 @@ bolt.align(x=0, y=0, z=0).rotate(x=-60)
 
 ```py
 t = text('yo', font='monospace')
-t.offset(1, 'round').extrude(2) - t.extrude(2)
+yo = t.offset(1, 'round').extrude(2) - t.extrude(2)
+yo.fillet(yo.faces.top & yo.faces.side, 0.4)
 ```
 
 ![text](img/txt.png)
@@ -228,6 +234,39 @@ wedge(60)
 |---|---|---|---|---|
 | cuts back | 1.73 r | r | 0.58 r | 0.41 r |
 
+# two engines
+
+the same script can build with meshes, or with exact surfaces
+
+| | `manifold`, the default | `opencascade` |
+|---|---|---|
+| a round hole is | many flat strips | one true cylinder |
+| use it for | 3d prints, quick previews, collision checks, threads, hulls, warped and organic shapes | parts for a machine shop or another CAD program, bought parts from STEP files, exact sizes, smooth curves |
+| files | STL, 3MF | STEP, STL, 3MF |
+| speed | fast | about 10x slower |
+| hard cuts and fillets | nearly always work | sometimes fail |
+
+```pycon
+>>> engine('opencascade')       # for all that is made from here on. it returns the one before
+'manifold'
+>>> plate, pin = cube(40, 30, 5), cylinder(d=8, h=20, center=True).move(10, 10)
+>>> part = plate - pin
+>>> part.edges(plate.faces.top & pin.faces.side)        # a circle, not 64 points
+[EdgePath(circle r 4, closed, length 25.13)]
+>>> part.step('plate.step')
+Solid(x 0..40, y 0..30, z 0..5, volume 5748.67)
+>>> [(name, solid.volume()) for name, solid, color in load_step_parts('plate.step')]
+[('part 1', 5748.67...)]
+>>> engine('manifold')
+'opencascade'
+```
+
+faces, names, queries, fillets and chamfers work the same on both. `BADCAD_ENGINE=opencascade python part.py` switches a
+whole script. to have the best of both, design in `opencascade`, and use `part.meshed()` for the fast checks
+
+if unsure, stay with `manifold`. it can make threads, any hull, and the rounded letters above, and `opencascade` can't.
+[more about engines](DOCUMENTATION.md#engines)
+
 # write, inspect, fix
 
 results and mistakes are text. to look at it, `part.png('lid.png')` needs no jupyter either
@@ -265,6 +304,7 @@ to enable easier prototyping of mesh algorithms in the CAD environment
 
 most of the hard work is done by
 - [manifold](https://github.com/elalish/manifold) - constructive solid geometry
+- [opencascade](https://dev.opencascade.org), by way of [OCP](https://github.com/CadQuery/OCP) - exact shapes and STEP files
 - [pythreejs](https://github.com/jupyter-widgets/pythreejs) - jupyter 3d previews
 
 every snippet here is run, and every image drawn from it, by `python docs/render.py`

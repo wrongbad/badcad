@@ -10,7 +10,8 @@ that follows a block shows what the block left behind, as VIEWS says. In the tab
 of docs/fillets.md, each image shows what the code below it gives. Blocks of 
 ```pycon must print exactly what the page says they print, also in DOCUMENTATION.md
 
-It needs nothing that badcad doesn't, apart from pycairo and svgelements for text().
+It needs nothing that badcad doesn't, apart from pycairo and svgelements for text(), and
+the opencascade extra for the snippets about engines.
 """
 import ast, doctest, json, os, re, struct, sys, tempfile, time, zlib
 import numpy as np
@@ -20,7 +21,7 @@ sys.path.insert(0, ROOT)
 from badcad.names import Surfaces
 
 BODY = (.93, .78, .22)
-ACCENT = (.16, .50, .92)    # faces that a fillet or chamfer made
+ACCENT = (.16, .50, .92)    # faces that a fillet or chamfer made, in docs/fillets.md
 EDGE = (.93, .10, .32)      # edges that a query found
 LINE = (.17, .15, .10)
 
@@ -91,7 +92,7 @@ def corner_normals(s):
     return np.where(size > 1e-12, total / np.maximum(size, 1e-12), flat).reshape(-1, 3, 3)
 
 
-def draw(solid, width, height, turn=-35, tilt=28, edges=None, span=None, at=None, crease=CREASE, margin=.04, color=BODY):
+def draw(solid, width, height, turn=-35, tilt=28, edges=None, span=None, at=None, crease=CREASE, margin=.04, color=BODY, accent=BODY):
     """(height, width, 4) picture with a transparent background, from 0 to 1"""
     s = Surfaces(solid.manifold, solid.names)
     W, H = width * SUPER, height * SUPER
@@ -149,7 +150,7 @@ def draw(solid, width, height, turn=-35, tilt=28, edges=None, span=None, at=None
 
     # Light
     made = np.array([p[-2] in ('fillet', 'chamfer') for p in s.paths])[s.surface]
-    base = np.where(made[t, None], ACCENT, color)
+    base = np.where(made[t, None], accent, color)
     key, fill = unit(np.array((-.42, .60, .85))), unit(np.array((.8, .1, .5)))
     eye = unit(np.array((0, 0, far)) - place)
     lit = .60 * np.maximum(normal @ key, 0) + .22 * np.maximum(normal @ fill, 0)
@@ -285,7 +286,7 @@ def check(code, space, name, line):
 
 def picture(name, space):
     tile = TILES.get(os.path.basename(name)) if '/' in name else None
-    width, height, items = VIEWS[name] if tile is None else (*TILE, [('_', tile)])
+    width, height, items = VIEWS[name] if tile is None else (*TILE, [('_', dict(tile, accent=ACCENT))])
     row = []
     for expression, choices in items:
         choices = {k: eval(v, space) if k == 'edges' else v for k, v in choices.items()}
@@ -347,7 +348,7 @@ def notebook(readme):
     at = 0
     for m in BLOCK.finditer(text):
         words = IMAGE.sub('', text[at:m.start()])
-        words = re.sub(r'\]\((?!http)', '](../', words)
+        words = re.sub(r'\]\((?!http|#)', '](../', words)
         if words.strip(): cell('markdown', re.sub(r'\n{3,}', '\n\n', words))
         at = m.end()
         if m[1] == 'bash':
