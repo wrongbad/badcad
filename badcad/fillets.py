@@ -583,7 +583,16 @@ class _Job:
 
         # and the short edges round the new fillets. Such an edge turns a corner on one face, from the edge with another
         # face to the edge with a third, where those two met in an edge that is done. The seams along a new fillet also
-        # go from one of the rest to another, but not between two such faces
+        # go from one of the rest to another, but not between two such faces. That one face may have come from two solids
+        # that lie flush, so here all faces with no edge in between are one
+        into = {}
+        def flush(x):
+            while x in into: x = into[x]
+            return x
+        for h in np.flatnonzero(~net.wall):
+            x, y = flush(own[h]), flush(across[h])
+            if x != y: into[x] = y
+        own, across, a, b = ([flush(x) for x in row] for row in (own, across, a, b))
         met = set()
         for v in {int(v) for v in net.start[done]}:
             groups = []
@@ -801,10 +810,15 @@ class _Job:
             if self.fades(net, around): return Manifold()
             raise FilletError(f'no ball of r={r:g} fits the corner at {_at(at)}')
         # The tool is all between the balls and a point just outside the corner: what of them can be seen from there, and
-        # flat sides from its outline
-        tip = at + OVERLAP*r*n.sum(0)
-        behind = Manifold.hull_points(np.array(points))
-        if abs(behind.volume()) < ROUND*r**3: return Manifold.hull_points(np.array(points + [tip]))    # a flat corner
+        # flat sides from its outline. The corner has to be right between that point and the balls, however much it leans
+        way = _unit(np.mean(points, 0) - at)
+        tip = at - OVERLAP*r*way/max(-(n @ way).max(), OVERLAP)
+        # The sides begin just under the faces. There they first go straight out, or they would leave a film on the faces
+        over = lambda x: x + 4*FINE*r*(((x-at) @ n.T > -4*FINE*r) @ n)
+        points = np.array(points)
+        behind = Manifold.hull_points(points)
+        if abs(behind.volume()) < ROUND*r**3:    # a flat corner
+            return Manifold.hull_points(np.vstack((points, over(points), tip)))
         mesh = behind.to_mesh64()
         verts, tris = np.array(mesh.vert_properties)[:, :3], np.array(mesh.tri_verts).astype(np.int64)
         a, b, c = verts[tris].transpose(1, 0, 2)
@@ -812,7 +826,16 @@ class _Job:
         sides = np.vstack([seen[:, [i, (i+1) % 3]] for i in range(3)])
         inner = {(y, x) for x, y in sides.tolist()}
         outline = [e for e in sides.tolist() if tuple(e) not in inner]
-        return _closed_mesh(np.vstack((verts, tip)), np.vstack((seen[:, ::-1], [(x, y, len(verts)) for x, y in outline])))
+        m = len(verts)
+        up = np.where((over(verts) != verts).any(1), m, 0) + np.arange(m)
+        sides = [t for x, y in outline for t in ((x, y, up[y]), (x, up[y], up[x]), (up[x], up[y], 2*m)) if len({*t}) == 3]
+        tool = _closed_mesh(np.vstack((verts, over(verts), tip)), np.vstack((seen[:, ::-1], sides)))
+        # If the corner leans so much that a ball lies behind the end of an edge, then the strip begins at the ball
+        for i, (h, *_) in enumerate(around):
+            way = _unit(net.P[net.end[h]] - at)
+            far = max((x @ way for touches, x in centres.items() if {i, (i-1) % len(n)} <= touches), default=0)
+            if far < 0: tool = tool.trim_by_plane(-way, FINE*r - far - at @ way)
+        return tool
 
     # slices
 

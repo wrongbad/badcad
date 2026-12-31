@@ -290,6 +290,19 @@ def test_the_ball_turns_round_uneven_corners():
     new = no_fins(rounded(plate + snake, plate.faces.top & snake.faces, 2), 2)
     assert ball_fits(plate + snake, new, 2) < 1e-3
 
+def test_all_edges_of_blocks_that_lie_flush():
+    """An L of two blocks has two faces in one plane on each side. It gets the same fillets as an L of one piece"""
+    outline = lambda *points: polygon(points).extrude(20).rotate(x=90).move(0, 20, 0)
+    foot, wall = cube(40, 20, 8), cube(8, 20, 24)
+    for two, one in (
+            (foot + wall, outline((0, 0), (40, 0), (40, 8), (8, 8), (8, 24), (0, 24))),
+            (foot + wall.move(16), outline((0, 0), (40, 0), (40, 8), (24, 8), (24, 24), (16, 24), (16, 8), (0, 8))),
+            (foot + wall + wall.move(32), outline((0, 0), (40, 0), (40, 24), (32, 24), (32, 8), (8, 8), (8, 24), (0, 24)))):
+        for how in ('fillet', 'chamfer'):
+            a, b = (no_fins(getattr(x, how)(x.faces.sharp(), 2, fn=32), 2) for x in (two, one))
+            assert shape(a) == shape(b) == (1, 0)
+            assert (a.manifold - b.manifold).volume() + (b.manifold - a.manifold).volume() < .01
+
 def test_a_star_with_uneven_corners():
     star = polygon([(0, 0), (20, -12), (14, 4), (22, 20), (4, 14), (-12, 22), (-4, 5)]).extrude(12)
     for how in ('fillet', 'chamfer'):
@@ -314,6 +327,25 @@ def test_all_edges_of_uneven_pyramids():
         top = rng.uniform(-4, 4, 3) + [0, 0, 20]
         part = Solid(Manifold.hull_points(np.vstack((top, base)))).as_original()
         rounded(part, part.faces.sharp(), 1.5)
+
+def test_all_edges_of_leaning_pyramids():
+    """With all edges round, no point is further than r from the pyramid that is smaller by r on all sides, or closer"""
+    r = 1.5
+    for seed, n in ((21, 4), (186, 4), (60, 3), (172, 5), (134, 7)):
+        rng = np.random.default_rng(1000 + seed)
+        a = (np.arange(n) + rng.uniform(-.4, .4, n))*2*np.pi/n
+        top = rng.uniform(-1, 1, 3)*(14, 14, 4) + [0, 0, rng.uniform(8, 30)]
+        part = Solid(Manifold.hull_points(np.vstack((top, np.c_[25*np.cos(a), 25*np.sin(a), 0*a])))).as_original()
+        s, inner = names.Surfaces(part.manifold, part.names), part.manifold
+        for normal, tri in zip(s.normals, s.tris):
+            inner = inner.trim_by_plane((-normal).tolist(), r - normal @ s.verts[tri[0]])
+        new = rounded(part, part.faces.sharp(2), r, sharp=2)
+        # thin films and slits show in the area
+        area, want = new.manifold.surface_area(), inner.minkowski_sum(sphere(r=r).manifold).surface_area()
+        assert abs(area - want) < 2e-3*want, (seed, area, want)
+        inner, new = (names.Surfaces(m, part.names) for m in (inner, new.manifold))
+        away = [fillets._nearest(inner.verts[inner.tris], x)[0].min() for x in new.verts[new.tris].mean(1)]
+        assert .97*r < min(away) and max(away) < 1.04*r, (seed, min(away)/r, max(away)/r)
 
 def test_all_edges_inside_a_cavity():
     box = cube(50, 50, 50)
@@ -361,10 +393,14 @@ def test_a_radius_as_large_as_the_post():
         rounded(post, post.faces.top & post.faces.side, r, -dome(r), .002, fn=128)
         rounded(block - pocket, pocket.faces.bottom & pocket.faces.side, r, dome(r), .002, fn=128)
 
-@todo('fillets that touch each other exactly leave tunnels between them that are too small to see')
 def test_fillets_that_just_touch():
-    box = cube(40, 30, 20)
-    rounded(box, box.faces.sharp(), 10)
+    for box in cube(40, 30, 20), cube(30, 20, 20):
+        for fn in (16, 32, 64): rounded(box, box.faces.sharp(), 10, fn=fn)
+
+@todo('a tunnel far too small to see is left when a cube turns into a ball')
+def test_cube_to_ball():
+    box = cube(20, 20, 20)
+    rounded(box, box.faces.sharp(), 10, fn=64)
 
 def test_pipes():
     for r1, r2, r, change in ((10, 10, 2, 21.52), (10, 10, 5, 132.1), (10, 6, 2, 17.3), (10, 6, 5, 105.6), (10, 9.9, 5, 132.2), (10, 9.5, 2, 21.06)):
@@ -421,7 +457,9 @@ def test_chamfer_of_a_box():
     assert one.faces.chamfer.names == ['chamfer.side']
     # each of the 8 corners keeps a sixth of a 3 mm cube, behind a flat triangle
     for part in (box, box.rotate(20, 30, 40)):
-        flattened(part, f.sharp(), 3, -4.5*4*(34 + 24 + 14) - 8*27*5/6, 1e-3)
+        new = flattened(part, f.sharp(), 3, -4.5*4*(34 + 24 + 14) - 8*27*5/6, 1e-3)
+        area = 2*(34*24 + 34*14 + 24*14) + 3*2**.5*4*(34 + 24 + 14) + 8*18*3**.5/4
+        assert abs(new.manifold.surface_area() - area) < .05    # no film is left on the faces
 
 def test_chamfer_cuts_back_by_the_angle():
     for angle in (30, 60, 90, 120, 135):
