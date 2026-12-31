@@ -11,8 +11,13 @@ This document describes every public class, method, and function in badcad.
 - [2D primitives](#2d-primitives)
 - [Solid](#solid)
 - [Shape](#shape)
+- [Faces and edges](#faces-and-edges)
+- [Fillets and chamfers](#fillets-and-chamfers)
+- [Many items at once](#many-items-at-once)
+- [Lofts and sweeps](#lofts-and-sweeps)
 - [Hulls](#hulls)
 - [Threads](#threads)
+- [Solids from data](#solids-from-data)
 - [Import and export](#import-and-export)
 - [badcad.contrib](#badcadcontrib)
 - [Low-level modules](#low-level-modules)
@@ -44,7 +49,20 @@ Chains: most methods return a new `Solid` or `Shape`, so you can chain them.
 bracket = square(30, 10).offset(2, 'round').extrude(4).move(z=10)
 ```
 
-Jupyter: a `Solid` or a `Shape` that is the last value of a cell shows as a 3D preview.
+Jupyter: a `Solid` or a `Shape` that is the last value of a cell shows as a 3D preview. This needs the `jupyter` extra. Without it, the cell shows the text below.
+
+Text: `repr()` gives the bounding box and the volume or the area.
+
+```pycon
+>>> cube(40, 30, 20)
+Solid(x 0..40, y 0..30, z 0..20, volume 24000)
+>>> square(3, 1, center=True)
+Shape(x -1.5..1.5, y -0.5..0.5, area 3)
+>>> cube() - cube()
+Solid(empty)
+```
+
+Faces: a solid knows the names of its faces, and finds them again in every part that is made from it. Refer to [Faces and edges](#faces-and-edges).
 
 ## Install and import
 
@@ -52,7 +70,7 @@ Jupyter: a `Solid` or a `Shape` that is the last value of a cell shows as a 3D p
 pip install git+https://github.com/wrongbad/badcad.git
 ```
 
-The optional dependencies add text, SVG and PNG support:
+This installs only `numpy` and `manifold3d`, which is enough for scripts. The optional dependencies add 3D previews, text, SVG and PNG support:
 
 ```bash
 pip install "badcad[all] @ git+https://github.com/wrongbad/badcad.git"
@@ -60,10 +78,11 @@ pip install "badcad[all] @ git+https://github.com/wrongbad/badcad.git"
 
 | Extra | Package | Needed by |
 |---|---|---|
-| `text` | `pycairo` | `text()` |
+| `jupyter` | `pythreejs`, `nbformat` | 3D previews in Jupyter |
+| `text` | `pycairo` | `text()`, together with `svg` |
 | `svg` | `svgelements` | `text()`, `svg2polygons()` |
 | `png` | `matplotlib` | `Solid.png()` |
-| `all` | all three | all of the above |
+| `all` | all of these | all of the above |
 
 Import all public names:
 
@@ -234,9 +253,9 @@ plate = cube(40, 40, 3) - cylinder(h=3, d=5, outer=True).move(5, 5, 0)
 
 Moves the solid by (x, y, z).
 
-#### `rotate(x=0, y=0, z=0)`
+#### `rotate(x=0, y=0, z=0, origin=None)`
 
-Turns the solid about the origin. It turns `x` degrees about the x axis first, then `y` degrees about the y axis, then `z` degrees about the z axis. A positive angle turns counterclockwise when you look along the axis toward the origin.
+Turns the solid about the origin, or about the point `origin`. It turns `x` degrees about the x axis first, then `y` degrees about the y axis, then `z` degrees about the z axis. A positive angle turns counterclockwise when you look along the axis toward the origin.
 
 #### `scale(x=1, y=1, z=1)`
 
@@ -338,6 +357,12 @@ rounded = part.minkowski_sum(sphere(r=1))
 
 A Minkowski operation on a solid with many faces is slow.
 
+### Outline
+
+#### `project()`
+
+Returns the outline of the solid, as seen from +z, as a `Shape`.
+
 ### Mesh changes
 
 #### `refine(n=2)`
@@ -347,6 +372,14 @@ Divides each edge into `n` parts. Each triangle becomes n² triangles.
 #### `refine_to_length(edge_len)`
 
 Divides each edge that is longer than `edge_len`, until no edge is longer than `edge_len`. The shape does not change.
+
+#### `simplify(tolerance=0)`
+
+Removes vertices if this moves no surface more than `tolerance`. This includes the extra vertices of `refine()` on flat faces. `0` uses `precision()`.
+
+#### `smooth(n=4, min_sharp_angle=52.5, min_smoothness=0)`
+
+Divides each edge into `n` parts and moves the new vertices onto a smooth surface through the old ones. Edges that bend by more than `min_sharp_angle` degrees stay sharp. `min_smoothness` (0 to 1) rounds these a little.
 
 #### `warp(xyz_map_fn)`
 
@@ -371,9 +404,9 @@ A warp moves only the vertices. First use `refine_to_length()`, so that there ar
 | Method | Returns |
 |---|---|
 | `bounding_box()` | `(xmin, ymin, zmin, xmax, ymax, zmax)` |
-| `get_volume()` | the volume |
-| `get_surface_area()` | the surface area |
-| `genus()` | the number of through holes. A cube is 0, and a ring is 1. |
+| `volume()` | the volume. `get_volume()` is the old name. |
+| `surface_area()` | the surface area. `get_surface_area()` is the old name. |
+| `genus()` | the number of through holes. A cube is 0, and a ring is 1. For more than one body, add the number of bodies minus 1. |
 | `is_empty()` | `True` if the solid has no material |
 | `num_vert()` | the number of vertices |
 | `num_edge()` | the number of edges |
@@ -409,6 +442,10 @@ Writes the solid as a binary STL file. With `filename`, it writes the file and r
 part.stl('part.stl')
 ```
 
+#### `threemf(filename=None, name='part', color=None)`
+
+Writes the solid as a 3MF file with one object. `color` is `'#RRGGBB'`, `'#RRGGBBAA'`, or a tuple of floats from 0 to 1. With `filename`, it returns the solid. Without `filename`, it returns the file content as `bytes`. For more than one solid, use [`save_3mf()`](#import-and-export).
+
 #### `png(filename, elev=25, azim=-60, size=800, color='#6aa0c8', light=(0.4, -0.6, 0.8), max_edge=None)`
 
 Renders the solid to a PNG file. It does not need Jupyter or a graphics card, so you can use it in a script or in CI. It needs `matplotlib`. It returns the solid.
@@ -433,7 +470,7 @@ These methods pass through to manifold3d. Refer to the manifold3d documentation 
 
 | Method | Result |
 |---|---|
-| `as_original()` | a solid that manifold3d records as a new original mesh |
+| `as_original()` | a solid that manifold3d records as a new original mesh. All its faces become `solid.side`. |
 | `original_id()` | the ID of the original mesh, or -1 if the solid comes from a boolean operation |
 | `calculate_curvature(gaussian_idx, mean_idx)` | a solid with the Gaussian and the mean curvature in the property channels that you give |
 | `precision()` | the tolerance of the mesh |
@@ -453,7 +490,7 @@ These methods pass through to manifold3d. Refer to the manifold3d documentation 
 | Method | Result |
 |---|---|
 | `move(x=0, y=0)` | moves the shape by (x, y) |
-| `rotate(z)` | turns the shape counterclockwise by `z` degrees about the origin |
+| `rotate(z, origin=None)` | turns the shape counterclockwise by `z` degrees about the origin, or about the point `origin` |
 | `scale(x=1, y=1)` | scales the shape from the origin |
 | `mirror(x=0, y=0)` | mirrors through the line through the origin whose normal is (x, y) |
 | `transform(matrix)` | applies a 2×3 affine matrix |
@@ -548,6 +585,178 @@ ring = square(2, 5).move(10, 0).revolve()
 | `num_vert()` | the number of vertices |
 | `to_polygons()` | a list of N×2 arrays, one for each contour |
 
+## Faces and edges
+
+`solid.faces` is a choice of faces. A choice is a query: it remembers which solid it came from, and any part that is made from that solid can answer it. Moves, booleans, warps, and changes of size or `fn` do not break it.
+
+```pycon
+>>> plate = cube(40, 30, 6, center=True)
+>>> boss = cylinder(d=16, h=20)
+>>> part = plate + boss - cylinder(d=6, h=60, center=True)
+>>> foot = plate.faces.top & boss.faces.side
+>>> foot
+<query (faces.top & faces.side)>
+>>> part.edges(foot)
+[EdgePath(64 points, closed, length 50.25)]
+>>> part.rotate(x=90).move(5).edges(foot)
+[EdgePath(64 points, closed, length 50.25)]
+>>> part.faces.top
+Faces(cube.top, cylinder.top)
+```
+
+### Face names
+
+| Made by | Faces |
+|---|---|
+| `cube` | `left` and `right` (x), `front` and `back` (y), `bottom` and `top` (z) |
+| `cylinder`, `conic`, `extrude`, `extrude_to`, `extrude_edges`, `loft`, `threads` | `bottom`, `side`, `top` |
+| `revolve` | `side`. Also `start` and `end` if it is not a full turn |
+| `sweep` | `start`, `side`, `end`. Only `side` if it is closed |
+| `sphere`, `hull`, `mesh`, `level_set`, `load_stl`, Minkowski operations, `as_original` | `side` |
+| `split_by_plane`, `trim_by_plane` | `cut.face` on the cut |
+| `fillet`, `chamfer` | `side` |
+
+The full name starts with the function that made the face, for example `cube.top`. `extrude_to` and `extrude_edges` faces are `extrude.…`, `load_stl` faces are `stl.side`, Minkowski faces are `minkowski.side`, and `as_original` faces are `solid.side`.
+
+Names stay with the face. After `rotate(x=90)`, `cube.top` is the same face, which now points to the front.
+
+### Queries for faces
+
+| Query | Result |
+|---|---|
+| `x.faces` | all faces of `x` |
+| `x.faces.top`, `x.faces.cube.top`, `x.faces['cube.top']` | the faces with these words in their full name, in this order |
+| `a \| b` | the faces of both |
+| `a.near(x, y, z)` | only the connected piece that is nearest to the point, for a face that a cut has divided |
+| `part.faces(query)` | the faces that the query finds in `part` |
+
+A choice from one solid has `.names` (a list of full names) and `.triangles` (an N×3×3 array of corners).
+
+`boss.faces` finds every copy of `boss` in a part. After `left = boss.move(-10)`, `left.faces` finds only that copy.
+
+### Queries for edges
+
+| Query | Result |
+|---|---|
+| `a & b` | the edges where the faces `a` touch the faces `b` |
+| `a.sharp(angle=40)` | the edges within the faces `a` that bend by more than `angle` degrees. `x.faces.sharp()` gives all edges of a box. |
+| `a \| b` | the edges of both |
+| `a.near(x, y, z)` | only the path that is nearest to the point |
+
+A query has no edges until you ask a solid.
+
+### `Solid.edges(query)`
+
+Returns the edges as a list of `EdgePath` objects. A path ends where three or more edges meet.
+
+| Member | Meaning |
+|---|---|
+| `points` | an N×3 array, in order. A closed path does not repeat its first point. |
+| `closed` | `True` if the last point joins the first |
+| `length()` | the length |
+| `segments()` | the start points and the end points of its segments, as two arrays |
+| `distance(point)` | the shortest distance to a point |
+
+### `Solid.named(name)`
+
+Puts `name` before the names of all faces, and returns a new solid. Use it for a solid that you have no variable for, for example inside a function.
+
+```pycon
+>>> lid = cube(40, 30, 6).named('lid') + cylinder(d=8, h=12).named('knob').move(20, 15)
+>>> lid.faces.top
+Faces(knob.cylinder.top, lid.cube.top)
+>>> lid.edges(lid.faces.lid.top & lid.faces.knob.side)
+[EdgePath(64 points, closed, length 25.12)]
+```
+
+A name must stay unique in a part. Two solids, or one solid in two places, cannot share a name that you gave. Faces without a name from you are never in conflict.
+
+### Errors
+
+| Error | Cause |
+|---|---|
+| `NameNotFound` (a `LookupError`) | the query finds nothing. The message lists the names that there are. |
+| `NameConflict` (a `ValueError`) | one name that you gave stands for two things |
+| `ValueError` | `named()` got a word that is not a Python name, or is one of `names`, `near`, `sharp`, `triangles` |
+| `TypeError` | `.names` or `.triangles` of a query over several solids. Use `part.faces(query)`. |
+
+```pycon
+>>> part.edges(part.faces.tpo & boss.faces.side)
+Traceback (most recent call last):
+    ...
+badcad.names.NameNotFound: there is no faces.tpo in this solid. It has: cube.back, cube.bottom, cube.front, cube.left, cube.right, cube.top, cylinder.side, cylinder.top
+>>> plate.edges(foot)
+Traceback (most recent call last):
+    ...
+badcad.names.NameNotFound: faces.side was picked from a solid of which this one has no faces. It was cut away, or never joined
+>>> part.edges(plate.faces.bottom & boss.faces.side)
+Traceback (most recent call last):
+    ...
+badcad.names.NameNotFound: both faces are in this solid, but they do not touch
+>>> knob = boss.named('knob')
+>>> knob + knob.move(30)
+Traceback (most recent call last):
+    ...
+badcad.names.NameConflict: the name 'knob' is on two copies in different places. Name each copy, such as x.named('knob_2')
+```
+
+## Fillets and chamfers
+
+Pictures of many cases are in [docs/fillets.md](docs/fillets.md).
+
+### `Solid.fillet(query, r, sharp=40, uneven=None, fn=0)`
+
+Rolls a ball of radius `r` along the edges that `query` finds. Inside edges are filled, and outside edges are cut. The faces beside an edge can be flat, round, or free-form. The new faces are `fillet.side`.
+
+- `sharp`: bends of more than `sharp` degrees are edges, where a face or a run of edges ends. Smaller bends are a round face that is made of flats. For a real octagon, use less than 45.
+- `uneven`: folds within a face that are not deeper than this are only an uneven face. The default is `r/10`.
+- `fn` is the number of segments for a full circle.
+
+```pycon
+>>> part = part.fillet(foot, 3)
+>>> part.faces.fillet
+Faces(fillet.side)
+>>> box = cube(40, 30, 20)
+>>> box.fillet(box.faces.sharp(), 3)
+Solid(x 0..40, y 0..30, z 0..20, volume 23336.9)
+```
+
+Give all edges that meet at a corner in one call, for example `part.fillet(a | b | c, 2)`. Then the corner is round too.
+
+### `Solid.chamfer(query, r, sharp=40, uneven=None, fn=0)`
+
+The same as `fillet()`, but with a flat in place of the arc. The new faces are `chamfer.side`. The flat goes between the two places where the ball touches the faces. Thus the size of the cut depends on the angle of the edge. It is `r / tan(angle/2)`:
+
+| Angle of the edge | 60° | 90° | 120° | 135° |
+|---|---|---|---|---|
+| Cuts back | 1.73 r | r | 0.58 r | 0.41 r |
+
+### Errors
+
+| Error | Cause |
+|---|---|
+| `FilletError` (a `ValueError`) | there is no such fillet or chamfer |
+| `NameNotFound` | the query finds no edges |
+| `TypeError` | the query is for faces. Use `a & b` or `a.sharp()`. |
+| `ValueError` | `r` is not more than 0 |
+
+A radius that is too large for the part is not always an error. It can cut through the part, the same as a boolean operation. Compare `volume()` and `bounding_box()` before and after.
+
+## Many items at once
+
+| Function | Result |
+|---|---|
+| `union(*items)` | all items together |
+| `difference(base, *cutters)` | `base` without the cutters |
+| `intersection(*items)` | the material that is in all items |
+
+The items are all of type `Solid` or all of type `Shape`. Give them as arguments or as one list. For many shapes, this is much faster than `+` in a loop.
+
+```python
+holes = [cylinder(h=20, d=3, center=True).move(x, 5) for x in range(5, 50, 10)]
+strip = difference(cube(50, 10, 4), holes)
+```
+
 ## Hulls
 
 | Function | Result |
@@ -559,6 +768,33 @@ ring = square(2, 5).move(10, 0).revolve()
 
 ```python
 standoff = hull(cylinder(h=2, d=10), cylinder(h=8, d=6))
+```
+
+## Lofts and sweeps
+
+### `loft(shapes, heights, match='arc')`
+
+Returns one solid through 2D shapes, each at its z in `heights`. The heights must increase. Each shape must be one outline without holes.
+
+`match` sets how the sides join: `'arc'` by the length along the outline, and `'shortest'` by the shorter diagonal at each step.
+
+```python
+duct = loft([square(24, 24, center=True), circle(d=14)], [0, 20], match='shortest')
+```
+
+### `sweep(shape, path, twist=0, closed=False, x_axis=None)`
+
+Moves `shape` along `path`, an N×3 array of points. The (0, 0) of the shape is on the path. The shape can have holes.
+
+- `twist` adds a turn of that number of degrees from the start to the end.
+- `closed=True` joins the last point to the first.
+- `x_axis` is the direction of the shape's +x at the start. The default is world z, or world x if the path starts along z.
+
+Use many points on a curve. Keep the bend radius larger than the shape, or the sides cut through each other.
+
+```python
+t = np.linspace(0, 8 * np.pi, 200)
+spring = sweep(circle(d=2.5), np.stack([8 * np.cos(t), 8 * np.sin(t), t], axis=1))
 ```
 
 ## Threads
@@ -586,12 +822,28 @@ bolt += circle(r=5, fn=6).offset(1, 'round').extrude(4).move(0, 0, 15)
 
 To make a hole with a thread, subtract a rod that is slightly larger than the screw.
 
+## Solids from data
+
+### `mesh(verts, tris, merge=True)`
+
+Returns a solid from an N×3 array of points and an M×3 array of point indices. `merge=True` first joins points in the same position. A mesh that is not closed raises `ValueError`.
+
+### `level_set(sdf, bounds, edge_length, level=0, tolerance=-1)`
+
+Returns a solid from a function `sdf(x, y, z)` that is positive inside and negative outside. `bounds` is `(xmin, ymin, zmin, xmax, ymax, zmax)`. `edge_length` is the size of the grid. A positive `level` makes the solid smaller, and a negative one makes it larger.
+
+```python
+ball = level_set(lambda x, y, z: 5 - (x*x + y*y + z*z) ** .5, (-6, -6, -6, 6, 6, 6), 1)
+```
+
 ## Import and export
 
 | Function or method | Use |
 |---|---|
 | `load_stl(filename=None, data=None)` | loads a binary STL file, or its `bytes` in `data`, as a `Solid` |
 | `Solid.stl(filename=None)` | writes a binary STL file. Refer to [Export](#export). |
+| `Solid.threemf(filename=None, ...)` | writes a 3MF file with one object. Refer to [Export](#export). |
+| `save_3mf(filename, parts)` | writes a 3MF file with one object for each part. `parts` is a list of `Solid`, `(name, Solid)`, or `(name, Solid, color)`. With `None` as `filename`, it returns `bytes`. |
 | `Solid.png(filename, ...)` | writes a PNG image. Refer to [Export](#export). |
 | `dxf(filename=None, data=None, ...)` | loads a DXF drawing as a `Shape`. Refer to [dxf()](#dxffilenamenone-datanone-fn64-on_unknownnone-spline_tol0005). |
 | `badcad.svg.shape2svg(shape, unit='')` | returns a `Shape` as SVG text |
@@ -634,7 +886,7 @@ panel = extrude_edges(outline - circle(r=15), 50, 3, 'chamfer', bottom=False)
 
 #### `display(thing, wireframe=False, color='#aaaa22', smoothing_threshold=-1, width=640, height=640, background=None, vscode_fix=True)`
 
-Returns a `pythreejs.Renderer` that shows a mesh in Jupyter. `thing` is a `Solid`, or a tuple `(verts, tris)` of numpy arrays.
+Returns a `pythreejs.Renderer` that shows a mesh in Jupyter. It needs `pythreejs`, which badcad imports only here. `thing` is a `Solid`, or a tuple `(verts, tris)` of numpy arrays.
 
 - `wireframe=True` shows only the edges. This can help you find triangles that point in the incorrect direction.
 - `vscode_fix=True` removes a white border in the Jupyter view of VS Code.
@@ -737,6 +989,8 @@ Engraver(move_speed=200, cut_speed=25).engrave_shape(txt).gcode('hello.gcode')
 - `Shape.warp_batch()` does not change the shape with manifold3d 3.5. The `CrossSection.warp_batch` method of manifold3d does not use the result of the function. Use `Shape.warp()`.
 - `Shape.extrude_to()` works only for one polygon without holes.
 - `load_stl()` reads only binary STL.
+- `fillet()` and `chamfer()` on a strongly crumpled mesh can raise `FilletError` or leave a tiny tunnel. A large, uneven mesh can take seconds to tens of seconds.
+- Opposite fillets that touch exactly (`r` is half the thickness) can leave tunnels that are too small to see.
 - `dxf()` does not read blocks, `ELLIPSE` entities, fit-point splines, or the units of the file.
 - `Solid.set_properties()` does not work. It always raises `ValueError`.
 - `smoothing_threshold` in `display()` does not work correctly. Keep the default, -1.
