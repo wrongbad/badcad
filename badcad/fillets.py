@@ -15,6 +15,7 @@ r, and the shape does not depend on them.
 import heapq
 import itertools
 import numpy as np
+from .names import FilletError
 from manifold3d import Manifold, Mesh64, OpType, Error, get_circular_segments
 from . import names as _names
 
@@ -23,10 +24,6 @@ FINE = 1e-4     # nobody sees anything smaller
 OVERLAP = .004  # how far a tool goes on past the faces, so that no two surfaces coincide
 REACH = 10      # how far a tool goes on past the end of its edge, before it is cut to shape
 PARALLEL = 1 - (10*ROUND)**2
-
-
-class FilletError(ValueError):
-    """There is no such fillet or chamfer, or it could not be made"""
 
 
 def fillet(part, query, r, sharp=40, uneven=None, fn=0, kind='fillet'):

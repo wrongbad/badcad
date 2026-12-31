@@ -1,0 +1,125 @@
+"""The opencascade engine: exact shapes, names on real faces, and the same answers as manifold"""
+import warnings
+import numpy as np
+import pytest
+pytest.importorskip('OCP')
+import badcad
+from badcad import *
+from badcad.contrib import extrude_edges
+from badcad.path import radpoly
+from badcad.engines.opencascade import NearlyParallel
+
+pi = np.pi
+
+@pytest.fixture(autouse=True)
+def exact():
+    before = badcad.engine('opencascade')
+    yield
+    badcad.engine(before)
+
+def near(a, b): return a == pytest.approx(b, rel=1e-9, abs=1e-9)
+
+def drilled():
+    plate, pin = cube(40, 30, 5), cylinder(20, 8).move(10, 10, -5)
+    return plate - pin, plate, pin
+
+
+def test_flat_shapes():
+    ring = circle(10) - circle(6)
+    assert near(ring.area(), 16*pi) and near(ring.offset(-.5).area(), pi*(4.5**2 - 3.5**2))
+    assert near(square(6, 6).offset(2, 'round').area(), 36 + 48 + 4*pi)
+    assert near(square(6, 6).offset(-1).area(), 16)
+    assert near(hull2d(circle(4), circle(4).move(10)).area(), 40 + 4*pi)
+    assert near(hull2d(square(1, 1), square(1, 1).move(3, 3)).area(), 7)
+    assert near(polygon([(0, 0), arc((10, 0), (0, 10), 10)]).area(), 25*pi)
+    assert polygon(radpoly([(0, 0, 0), (40, 0, 5), (40, 30, 5), (0, 30, 0)])).area() == pytest.approx(1200 - 2*25*(1 - pi/4), rel=1e-6)
+
+def test_arcs_agree_between_engines():
+    outline = [(0, 0), (20, 0), arc((20, 10), (10, 20), 10), (0, 20)]
+    exact = polygon(outline).area()
+    badcad.engine('manifold')
+    assert polygon(outline).area() == pytest.approx(exact, rel=1e-3)
+
+def test_solids():
+    assert near(polygon([(0, 0), (3, 0), (3, 5), (0, 5)]).revolve().volume(), 45*pi)
+    a, _, _ = drilled()
+    assert near(a.volume(), 6000 - 80*pi) and a.genus() == 1 and near(a.mirror(x=1).volume(), a.volume())
+    c = conic(3, 8, 4)
+    assert near(hull(c, c.move(5)).volume(), c.volume() + 5*18)
+    assert near(hull(cube(1, 1, 1), cube(1, 1, 1).move(3)).volume(), 4)
+    box = cube(10, 10, 10)
+    assert near(box.trim_by_plane(x=1, z=1, offset=10).volume(), 500)
+    assert near(box.min_gap(box.move(13, 14)), 5)
+    assert box.contains((5, 5, 5)) and not box.contains((11, 5, 5))
+    assert near(a.section((1, 0, 0), (10, 0, 0)).area(), 22*5)
+
+def test_prune():
+    box = cube(10, 10, 10)
+    hollow = box - cube(2, 2, 2).move(4, 4, 4)
+    part = hollow + cube(1, 1, 1).move(20)
+    assert near(part.prune(2).volume(), 992) and near(part.prune(largest_only=True).volume(), 992) and near(part.prune().volume(), 993)
+    assert part.prune(2).faces.names and part.prune(5000).is_empty()
+
+def test_names_are_on_curved_faces():
+    part, plate, pin = drilled()
+    wall, = part.faces(pin.faces.side).surfaces
+    assert wall['kind'] == 'cylinder' and near(wall['radius'], 4) and near(wall['area'], 40*pi)
+    rim, = part.edges(plate.faces.top & pin.faces.side)
+    kind, center, axis, r = rim.curves[0]
+    assert len(rim) == 1 and rim.closed and kind == 'circle' and near(r, 4) and np.allclose(center, (10, 10, 5))
+    assert near(rim.length(), 8*pi)
+
+def test_names_follow_moves():
+    part, plate, pin = drilled()
+    moved = part.rotate(x=30, z=70).move(5, 6, 7).mirror(y=1) + cube(3, 3, 3).move(100)
+    assert len(moved.edges(plate.faces.top & pin.faces.side)) == 1
+    copies = part.named('one') + part.move(50).named('two')
+    assert 'one.cylinder.side' in copies.faces.names and 'two.cylinder.side' in copies.faces.names
+
+def test_near():
+    plate = cube(40, 10, 5)
+    pins = [cylinder(20, 4).move(x, 5, -5) for x in (10, 30)]
+    part = difference(plate, pins)
+    hole, = part.faces.cylinder.side.near(30, 5, 0).surfaces
+    assert near(hole['center'][0], 30)
+    rim, = part.edges((plate.faces.top & part.faces.cylinder.side).near(10, 5, 5))
+    assert near(rim.curves[0][1][0], 10)
+
+def test_fillets():
+    part, plate, pin = drilled()
+    f = part.fillet(plate.faces.top & pin.faces.side, 1)
+    assert near(part.volume() - f.volume(), 2*pi*(4.5 - pi/4*(5 - 4/(3*pi))))
+    torus, = f.faces.fillet.surfaces
+    assert torus['kind'] == 'torus' and np.allclose(torus['radii'], (5, 1))
+    c = cube(10, 10, 10)
+    assert near(c.fillet(c.faces.sharp(30), 2).volume(), 6**3 + 6*36*2 + 3*pi*4*6 + 4/3*pi*8)
+    assert near(1000 - c.chamfer(c.faces.top & c.faces.right, 2).volume(), 20)
+    with pytest.raises(badcad.FilletError): c.fillet(c.faces.top & c.faces.right, 30)
+    rounded = extrude_edges(square(20, 10), 5, 1, bottom=False)
+    assert rounded.faces.names == ['extrude.bottom', 'extrude.side', 'extrude.top']
+
+def test_no_triangles_until_asked():
+    part, plate, _ = drilled()
+    for ask in (lambda: part.num_tri(), lambda: part.warp(lambda p: p), lambda: part.faces.top.triangles, lambda: part.project(),
+                lambda: hull(cylinder(3, 3), sphere(3).move(9))):
+        with pytest.raises(EngineError): ask()
+    mesh = part.meshed()
+    assert mesh.engine == 'manifold' and mesh.faces.names == part.faces.names
+    assert mesh.volume() == pytest.approx(part.volume(), rel=1e-3)
+    assert len(mesh.edges(plate.faces.top & mesh.faces.cylinder.side)) == 1
+    with pytest.raises(EngineError): part + mesh
+
+def test_step(tmp_path):
+    part, _, _ = drilled()
+    part.step(tmp_path / 'part.step')
+    text = (tmp_path / 'part.step').read_text()
+    assert text.count('ADVANCED_FACE') == 7 and text.count('CYLINDRICAL_SURFACE') == 1
+    with pytest.raises(EngineError): part.meshed().step(tmp_path / 'no.step')
+
+def test_warns_where_opencascade_goes_wrong():
+    a = cylinder(40, 9, center=True)
+    def tilted(t): return a.rotate(y=float(np.degrees(t))).move(6)
+    with pytest.warns(NearlyParallel): a & tilted(1e-6)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        assert (a & tilted(0)).volume() == pytest.approx((a & tilted(.01)).volume(), rel=1e-2)

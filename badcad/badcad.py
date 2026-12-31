@@ -1,20 +1,21 @@
 import manifold3d
 from manifold3d import Manifold, CrossSection, Mesh
+from . import engines as _engines
+from .engines import EngineError, engine
 import numpy as np
 import io
 import zipfile
 from xml.sax.saxutils import quoteattr
 from .display import display
 from .normals import triangle_normals
-from .loft import polygon_nearest_alignment, ring as _loft_ring, stitch as _loft_stitch
-from .path import PolyPath
+from .loft import polygon_nearest_alignment
+from .path import PolyPath, Arc, arc
 from .text import text2svg
 from .svg import svg2polygons
 from .dxf import dxf2polygons
 from . import names as _names
 from .names import NameConflict, NameNotFound
-from . import fillets as _fillets
-from .fillets import FilletError
+from .names import FilletError
 
 stl_dtype = np.dtype([('norm',np.float32,3),('vert',np.float32,9),('pad',np.int8,2)])
 
@@ -27,50 +28,6 @@ def _range(names, box):
     n = len(names)
     return ', '.join(f'{a} {lo:.6g}..{hi:.6g}' for a, lo, hi in zip(names, box[:n], box[n:]))
 
-def _point_inside(shell):
-    """A point well inside a closed shell, away from its surface. The shell may
-    be an empty space, which has its normals turned inward"""
-    mesh = shell.to_mesh64()
-    corners = np.array(mesh.vert_properties)[:, :3][np.array(mesh.tri_verts, np.int64)]
-    normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
-    sizes = np.linalg.norm(normals, axis=1)
-    i = np.argmax(sizes)
-    # Go through the largest triangle, but not at its center: in a symmetric
-    # shape, rays from there would run through edges
-    p = np.array((.4871, .3019, .2110)) @ corners[i]
-    if sizes[i] == 0:
-        return p
-    reach = normals[i] / sizes[i] * (np.linalg.norm(np.ptp(corners, axis=(0, 1))) + 1.0)
-    hits = [np.array(h.position) for h in shell.ray_cast(tuple(p - reach), tuple(p + reach))]
-    a, b = max(zip(hits[::2], hits[1::2]), key=lambda ab: np.linalg.norm(ab[1] - ab[0]), default=(p, p))
-    return (a + b) / 2
-
-def _join_shells(shells, tolerance):
-    """One manifold with all these shells of another, just as they were there.
-    Manifold.compose() can't do it: that is a union, which fills empty spaces"""
-    meshes = [m.to_mesh64() for m in shells]
-    verts = np.cumsum([0] + [len(m.vert_properties) for m in meshes])
-    ends = np.cumsum([0] + [3 * len(m.tri_verts) for m in meshes])
-    def join(field, shift=None):
-        parts = [np.array(getattr(m, field)) for m in meshes]
-        if shift is not None:
-            parts = [a + n.astype(a.dtype) for a, n in zip(parts, shift)]
-        return np.concatenate(parts)
-    return Manifold(manifold3d.Mesh64(
-        # calculate_curvature() can leave NaN, which a mesh may not have
-        np.nan_to_num(join('vert_properties')), join('tri_verts', verts),
-        merge_from_vert=join('merge_from_vert', verts),
-        merge_to_vert=join('merge_to_vert', verts),
-        # each mesh ends its run_index with the end of its last run
-        run_index=np.append(np.concatenate([np.array(m.run_index)[:-1] + n.astype(np.uint64) 
-            for m, n in zip(meshes, ends)]), ends[-1].astype(np.uint64)),
-        run_original_id=join('run_original_id'),
-        run_transform=join('run_transform'),
-        run_flags=join('run_flags'),
-        face_id=join('face_id'),
-        tolerance=tolerance,
-    ))
-
 def _preview(thing, draw, **kwargs):
     try:
         return draw()._repr_mimebundle_(**kwargs)
@@ -81,7 +38,8 @@ def _preview(thing, draw, **kwargs):
 # wrapper for Manifold
 # adds jupyter preview & tweaks API
 class Solid:
-    def __init__(self, manifold = Manifold(), names = None):
+    def __init__(self, manifold = None, names = None):
+        if manifold is None: manifold = _engines.current().empty()
         # Manifold doesn't raise on bad input: it returns a manifold in an error
         # state, and every boolean with it silently comes back empty
         # (cube(20,20,20) + cylinder(h=-1) has volume 0). Fail here instead.
@@ -97,8 +55,25 @@ class Solid:
     def _moved(self, manifold, matrix):
         return Solid(manifold, self.names.moved(matrix))
 
-    def _join(self, other, manifold):
+    def _join(self, other, op):
+        _engines.same(self.manifold, other.manifold)
+        manifold = op(self.manifold, other.manifold)
         return Solid(manifold, _names.join(manifold, self.names, other.names))
+
+    @property
+    def engine(self):
+        """The name of the engine that this solid belongs to"""
+        return _engines.of(self.manifold).NAME
+
+    def meshed(self):
+        """The same solid on the manifold engine, with its names. Curves become 
+        flats. For fast checks, and for what only meshes can do"""
+        return Solid(_engines.of(self.manifold).meshed(self.manifold), self.names)
+
+    def step(self, filename):
+        """Write a STEP file, with exact surfaces. Only the opencascade engine has them"""
+        save_step(filename, [self])
+        return self
 
     def named(self, name):
         """
@@ -134,7 +109,7 @@ class Solid:
 
         Raises FilletError if there is no such fillet
         """
-        return _fillets.fillet(self, query, r, sharp, uneven, fn)
+        return _engines.of(self.manifold).fillet(self, query, r, sharp, uneven, fn)
 
     def chamfer(self, query, r, sharp=40, uneven=None, fn=0):
         """
@@ -146,7 +121,7 @@ class Solid:
         Where three edges meet there is a small triangle. The new faces are 
         named chamfer.side
         """
-        return _fillets.fillet(self, query, r, sharp, uneven, fn, 'chamfer')
+        return _engines.of(self.manifold).fillet(self, query, r, sharp, uneven, fn, 'chamfer')
 
     # TODO add visual properties (e.g. color, texture)
 
@@ -157,20 +132,20 @@ class Solid:
     def _repr_mimebundle_(self, **kwargs):
         if self.is_empty():
             return None
-        raw_mesh = self.to_mesh()
+        raw_mesh = self.meshed().to_mesh()
         verts = raw_mesh.vert_properties.astype(np.float32)
         tris = raw_mesh.tri_verts.astype(np.uint32)
         return _preview(self, lambda: display((verts, tris)), **kwargs)
 
     def __add__(self, other):
-        return self._join(other, self.manifold + other.manifold)
+        return self._join(other, lambda a, b: a + b)
 
     def __sub__(self, other):
-        return self._join(other, self.manifold - other.manifold)
+        return self._join(other, lambda a, b: a - b)
 
     def __and__(self, other):
         # manifold3d XOR is actually AND
-        return self._join(other, self.manifold ^ other.manifold)
+        return self._join(other, lambda a, b: a ^ b)
 
     def as_original(self):
         return Solid(*_names.whole(self.manifold.as_original(), 'solid'))
@@ -209,32 +184,7 @@ class Solid:
         A body keeps the closed empty spaces inside it, and they don't count
         in its volume. Only those below 0.001 mm^3 are slivers too, and are
         filled. A body that floats in an empty space of another is separate."""
-        # Each shell is the outside of a body, or, with a negative volume, the
-        # wall of an empty space inside one
-        shells = sorted(((m.volume(), m) for m in self.manifold.decompose()), key=lambda s: s[0], reverse=True)
-        bodies = [[s] for s in shells if s[0] >= 0]
-        for space in shells[len(bodies):]:
-            if -space[0] < min(min_volume, 1e-3):
-                continue
-            point = _point_inside(space[1])
-            # The smallest body around it. One that floats in it is smaller yet
-            for body in reversed(bodies):
-                volume, outside = body[0]
-                if volume > -space[0] and Solid(outside).contains(point):
-                    body.append(space)
-                    break
-        def size(body): return sum(volume for volume, _ in body)
-        bodies = sorted((b for b in bodies if size(b) >= min_volume), key=size, reverse=True)
-        if largest_only:
-            bodies = bodies[:1]
-        kept = [m for body in bodies for _, m in body]
-        if not kept:
-            return Solid()
-        if len(kept) == len(bodies):
-            return self._with(Manifold.compose(kept))
-        if len(kept) == len(shells):
-            return self._with(self.manifold)
-        return self._with(_join_shells(kept, self.manifold.get_tolerance()))
+        return self._with(_engines.of(self.manifold).prune(self.manifold, min_volume, largest_only))
 
     def contains(self, point):
         """True if `point` is inside the solid.
@@ -243,6 +193,7 @@ class Solid:
         three axes and the four cube diagonals, and counts the surface hits
         of each ray: an odd count is inside. A ray that runs through an edge
         or a vertex can count wrong, so the majority of the seven rays wins."""
+        if hasattr(type(self.manifold), 'contains'): return self.manifold.contains(point)
         p = np.array(point, dtype=float)
         x0, y0, z0, x1, y1, z1 = self.bounding_box()
         if not (x0 <= p[0] <= x1 and y0 <= p[1] <= y1 and z0 <= p[2] <= z1):
@@ -365,8 +316,9 @@ class Solid:
         return Shape(self.manifold.transform(m).slice(0))
 
     def split(self, cutter):
+        _engines.same(self.manifold, cutter.manifold)
         inter, diff = self.manifold.split(cutter.manifold)
-        return self._join(cutter, inter), self._join(cutter, diff)
+        return self._join(cutter, lambda *_: inter), self._join(cutter, lambda *_: diff)
 
     def split_by_plane(self, x=0, y=0, z=0, offset=0):
         top, bottom = self.manifold.split_by_plane((x, y, z), offset)
@@ -472,7 +424,7 @@ class Solid:
             from mpl_toolkits.mplot3d.art3d import Poly3DCollection
         except ImportError as e:
             raise ImportError('Solid.png() needs matplotlib: pip install matplotlib') from e
-        m = self.manifold
+        m = self.meshed().manifold
         if max_edge is None:
             x0, y0, z0, x1, y1, z1 = self.bounding_box()
             max_edge = max(x1 - x0, y1 - y0, z1 - z0) / 40
@@ -505,7 +457,7 @@ class Solid:
         return self
 
     def stl(self, filename=None):
-        mesh = self.to_mesh()
+        mesh = self.meshed().to_mesh()
         tris = mesh.tri_verts
         verts = mesh.vert_properties
 
@@ -531,8 +483,8 @@ class Solid:
 
 
 class Shape:
-    def __init__(self, cross_section = CrossSection()):
-        self.cross_section = cross_section
+    def __init__(self, cross_section = None):
+        self.cross_section = _engines.current().empty_shape() if cross_section is None else cross_section
 
     def __repr__(self):
         if self.is_empty(): return 'Shape(empty)'
@@ -546,13 +498,16 @@ class Shape:
 
 
     def __add__(self, other):
+        _engines.same(self.cross_section, other.cross_section)
         return Shape(self.cross_section + other.cross_section)
     
     def __sub__(self, other):
+        _engines.same(self.cross_section, other.cross_section)
         return Shape(self.cross_section - other.cross_section)
 
     def __and__(self, other):
         # manifold3d XOR is actually AND
+        _engines.same(self.cross_section, other.cross_section)
         return Shape(self.cross_section ^ other.cross_section)
     
     def area(self):
@@ -640,10 +595,10 @@ class Shape:
                 pts += [p[i]]
             return np.stack(pts, axis=0)
         polys = [refine_poly(p, l) for p in self.to_polygons()]
-        return Shape(CrossSection(polys))
+        return polygons(polys, 'positive')
 
     def hull(self, *others):
-        return Shape(CrossSection.batch_hull([self.cross_section, *[o.cross_section for o in others]]))
+        return hull2d(self, *others)
     
     def is_empty(self):
         return self.cross_section.is_empty()
@@ -658,14 +613,9 @@ class Shape:
         return self.cross_section.num_vert()
 
     def offset(self, delta, join_type='miter', miter_limit=2, circular_segments=0):
-        if join_type == 'round':
-            join_type = manifold3d.JoinType.Round
-        elif join_type == 'miter':
-            join_type = manifold3d.JoinType.Miter
-        elif join_type == 'square':
-            join_type = manifold3d.JoinType.Square
-        else:
-            raise ValueError(f'{join_type=}')
+        kinds = {'round': manifold3d.JoinType.Round, 'miter': manifold3d.JoinType.Miter, 'square': manifold3d.JoinType.Square}
+        if join_type not in kinds: raise ValueError(f'{join_type=}')
+        join_type = kinds[join_type]
         return Shape(self.cross_section.offset(
             delta, join_type, miter_limit, circular_segments
         ))
@@ -736,8 +686,10 @@ def _batch(items, op):
     if not items:
         return Solid()
     if isinstance(items[0], Shape):
-        return Shape(CrossSection.batch_boolean([s.cross_section for s in items], op))
-    m = Manifold.batch_boolean([s.manifold for s in items], op)
+        for s in items[1:]: _engines.same(items[0].cross_section, s.cross_section)
+        return Shape(_engines.of(items[0].cross_section).boolean_shapes([s.cross_section for s in items], op))
+    for s in items[1:]: _engines.same(items[0].manifold, s.manifold)
+    m = _engines.of(items[0].manifold).boolean([s.manifold for s in items], op)
     return Solid(m, _names.join(m, *(s.names for s in items)))
 
 def union(*items):
@@ -766,66 +718,49 @@ def intersection(*items):
     return _batch(items, manifold3d.OpType.Intersect)
 
 def hull(*solids):
-    mans = [s.manifold for s in solids]
-    return Solid(*_names.whole(Manifold.batch_hull(mans), 'hull'))
+    e = _engines.of(solids[0].manifold)
+    return Solid(*_names.whole(e.hull([s.manifold for s in solids]), 'hull'))
 
 def hull_points(points):
-    return Solid(*_names.whole(Manifold.hull_points(points), 'hull'))
+    return Solid(*_names.whole(_engines.current().hull_points(points), 'hull'))
 
 def hull2d(*shapes):
-    sects = [s.cross_section for s in shapes]
-    return Shape(CrossSection.batch_hull(sects))
+    e = _engines.of(shapes[0].cross_section)
+    return Shape(e.hull_shapes([s.cross_section for s in shapes]))
 
 def hull2d_points(points):
-    return Shape(CrossSection.hull_points(points))
+    return Shape(_engines.current().hull_points_2d(points))
 
 def cube(x=1, y=1, z=1, center=False):
-    return Solid(*_names.tag(
-        Manifold.cube((x, y, z), center=center), 'cube', _names.cube_sides))
+    return Solid(*_names.tag(_engines.current().cube(x, y, z, center), 'cube', _names.cube_sides))
 
 def cylinder(h=1, d=1, r=None, center=False, fn=0, outer=False):
     r = r or d/2
-    fn = fn or get_circular_segments(r)
-    s = 1/np.cos(np.pi/fn) if outer else 1
-    a = 180/fn if outer else 0
-    return Solid(*_names.tag(Manifold.cylinder(
-        h, r*s, r*s, circular_segments=fn, center=center), 'cylinder', _names.ends)).rotate(z=a)
+    return Solid(*_names.tag(_engines.current().conic(h, r, r, center, fn, outer), 'cylinder', _names.ends))
 
 def conic(h=1, d1=1, d2=1, r1=None, r2=None, center=False, fn=0, outer=False):
-    r1 = r1 or d1/2
-    r2 = r2 or d2/2
-    fn = fn or get_circular_segments(max(r1,r2))
-    s = 1/np.cos(np.pi/fn) if outer else 1
-    a = 180/fn if outer else 0
-    return Solid(*_names.tag(Manifold.cylinder(
-        h, r1*s, r2*s, circular_segments=fn, center=center), 'conic', _names.ends)).rotate(z=a)
+    return Solid(*_names.tag(_engines.current().conic(h, r1 or d1/2, r2 or d2/2, center, fn, outer), 'conic', _names.ends))
 
 def sphere(d=1, r=None, fn=0):
-    r = r or d/2
-    return Solid(*_names.whole(Manifold.sphere(r, fn), 'sphere'))
+    return Solid(*_names.whole(_engines.current().sphere(r or d/2, fn), 'sphere'))
 
 def circle(d=1, r=None, fn=0, outer=False):
-    r = r or d/2
-    fn = fn or get_circular_segments(r)
-    s = 1/np.cos(np.pi/fn) if outer else 1
-    a = 180/fn if outer else 0
-    return Shape(CrossSection.circle(r*s, fn).rotate(a))
+    return Shape(_engines.current().circle(r or d/2, fn, outer))
 
 def square(x=1, y=1, center=False):
-    return Shape(CrossSection.square((x, y), center=center))
+    return Shape(_engines.current().square(x, y, center))
 
 def polygon(points, fill_rule='even_odd'):
-    if fill_rule == 'even_odd':
-        fill_rule = manifold3d.FillRule.EvenOdd
-    elif fill_rule == 'negative':
-        fill_rule = manifold3d.FillRule.Negative
-    elif fill_rule == 'non_zero':
-        fill_rule = manifold3d.FillRule.NonZero
-    elif fill_rule == 'positive':
-        fill_rule = manifold3d.FillRule.Positive
-    else:
-        raise ValueError(f'{fill_rule=}')
-    return Shape(CrossSection([points], fillrule=fill_rule))
+    """A Shape from its corners, in order. An Arc between two of them is a curve, 
+    as in polygon([(0, 0), (10, 0), arc((10, 5), (5, 10), 5), (0, 10)])"""
+    return polygons([points], fill_rule)
+
+def polygons(outlines, fill_rule='even_odd'):
+    """One Shape from many outlines, where one inside another is a hole"""
+    rules = {'even_odd': manifold3d.FillRule.EvenOdd, 'negative': manifold3d.FillRule.Negative, 
+        'non_zero': manifold3d.FillRule.NonZero, 'positive': manifold3d.FillRule.Positive}
+    if fill_rule not in rules: raise ValueError(f'{fill_rule=}')
+    return Shape(_engines.current().polygons(outlines, rules[fill_rule]))
 
 def cross_section(solid, z=0):
     return Shape(solid.manifold.slice(z))
@@ -844,24 +779,8 @@ def loft(shapes, heights, match='arc'):
         raise ValueError('loft needs two or more shapes, and one height for each')
     if any(z1 <= z0 for z0, z1 in zip(heights, heights[1:])):
         raise ValueError('loft heights must increase')
-    rings = [_loft_ring(shapes[0].to_polygons())]
-    for sh in shapes[1:]:
-        b = _loft_ring(sh.to_polygons())
-        k = int(np.argmin(np.linalg.norm(b - rings[-1][0], axis=1)))
-        rings.append(np.roll(b, -k, axis=0))
-    offsets = np.concatenate([[0], np.cumsum([len(r) for r in rings])])
-    verts = np.vstack([np.column_stack([r, np.full(len(r), float(z))])
-                       for r, z in zip(rings, heights)])
-    tris = []
-    for k in range(len(rings) - 1):
-        tris += _loft_stitch(rings[k], rings[k + 1], offsets[k], offsets[k + 1], match)
-    bottom = manifold3d.triangulate([rings[0]])[:, ::-1] + offsets[0]
-    top = manifold3d.triangulate([rings[-1]]) + offsets[-2]
-    tris = np.vstack([np.array(tris), bottom, top]).astype(np.uint64)
-    m = Manifold(manifold3d.Mesh64(vert_properties=verts, tri_verts=tris))
-    if m.status() != manifold3d.Error.NoError:
-        raise ValueError(f'loft failed: {m.status().name}')
-    return Solid(*_names.tag(m, 'loft', _names.ends))
+    e = _engines.of(shapes[0].cross_section)
+    return Solid(*_names.tag(e.loft([s.cross_section for s in shapes], heights, match), 'loft', _names.ends))
 
 def dxf(filename=None, data=None, fn=64, on_unknown=None, spline_tol=0.005):
     """Load a DXF file (LINE, ARC, CIRCLE, LWPOLYLINE, SPLINE) as a Shape.
@@ -871,7 +790,7 @@ def dxf(filename=None, data=None, fn=64, on_unknown=None, spline_tol=0.005):
         with open(filename, encoding='latin-1') as f:
             data = f.read()
     polys = dxf2polygons(data, fn=fn, on_unknown=on_unknown, spline_tol=spline_tol)
-    return Shape(CrossSection(polys, fillrule=manifold3d.FillRule.EvenOdd))
+    return polygons(polys)
 
 def _frames(path, closed, x_axis):
     # rotation minimising frames along the path (double reflection method)
@@ -932,46 +851,21 @@ def sweep(shape, path, twist=0, closed=False, x_axis=None):
     bend radius larger than the shape, or the sides cut through each
     other."""
     p, t, r, s, err = _frames(path, closed, x_axis)
-    polys = [np.asarray(q, dtype=float) for q in shape.to_polygons()]
-    flat = np.vstack(polys)
-    m = len(flat)
-    n = len(p)
-    ang = np.radians(twist) * s - err * s
-    verts = np.empty((n * m, 3))
-    for i in range(n):
-        b = np.cross(t[i], r[i])
-        c, sn = np.cos(ang[i]), np.sin(ang[i])
-        u, v = c * r[i] + sn * b, -sn * r[i] + c * b
-        verts[i * m:(i + 1) * m] = p[i] + flat[:, :1] * u + flat[:, 1:] * v
-    starts = np.concatenate([[0], np.cumsum([len(q) for q in polys])])
-    tris = []
-    rings = n if closed else n - 1
-    for i in range(rings):
-        a, b = i * m, ((i + 1) % n) * m
-        for c0, c1 in zip(starts[:-1], starts[1:]):
-            for k in range(c0, c1):
-                k1 = k + 1 if k + 1 < c1 else c0
-                tris += [(a + k, a + k1, b + k), (a + k1, b + k1, b + k)]
-    tris = np.array(tris, dtype=np.uint64)
-    if not closed:
-        cap = manifold3d.triangulate(polys).astype(np.uint64)
-        tris = np.vstack([tris, cap[:, ::-1], cap + (n - 1) * m])
-    out = Manifold(manifold3d.Mesh64(vert_properties=verts, tri_verts=tris))
-    if out.status() != manifold3d.Error.NoError:
-        raise ValueError(f'sweep failed: {out.status().name}')
+    e = _engines.of(shape.cross_section)
+    m = e.sweep(shape.cross_section, p, t, r, np.radians(twist) * s - err * s, closed)
     if closed:
-        return Solid(*_names.whole(out, 'sweep'))
-    return Solid(*_names.tag(out, 'sweep', _names.sweep_ends(p, t)))
+        return Solid(*_names.whole(m, 'sweep'))
+    return Solid(*_names.tag(m, 'sweep', _names.sweep_ends(p, t)))
 
 def text(t, size=10, font="Helvetica", fn=8):
     polys = svg2polygons(text2svg(t, size=size, font=font), fn=fn)
-    return Shape(CrossSection(polys, fillrule=manifold3d.FillRule.EvenOdd)).mirror(y=1)
+    return polygons(polys).mirror(y=1)
 
 def threads(d=8, h=8, pitch=1, depth_ratio=0.6, trap_scale=1, starts=1, fn=0, pitch_fn=8, lefty=False):
     fn = fn or get_circular_segments(d/2)
     d2 = d - depth_ratio * 2 * pitch
-    poly = circle(r=d/2, fn=fn)
-    solid = poly.cross_section.extrude(h, n_divisions=int(h/pitch*pitch_fn))
+    poly = CrossSection.circle(d/2, fn)
+    solid = poly.extrude(h, n_divisions=int(h/pitch*pitch_fn))
     def warp(pts):
         x, y, z = pts[:,0], pts[:,1], pts[:,2]
         tz = -z / pitch / starts
@@ -1102,7 +996,7 @@ def save_3mf(filename, parts):
         if color is not None:
             mat = f' pid="1" pindex="{cidx}"'
             cidx += 1
-        mesh = solid.manifold.to_mesh64()
+        mesh = solid.meshed().manifold.to_mesh64()
         xml.write(f'<object id="{oid}" name={quoteattr(str(name))} type="model"{mat}><mesh><vertices>')
         np.savetxt(xml, np.asarray(mesh.vert_properties)[:, :3],
                    fmt='<vertex x="%.9g" y="%.9g" z="%.9g"/>', newline='')
@@ -1123,3 +1017,16 @@ def save_3mf(filename, parts):
         return buf.getvalue()
     with open(filename, 'wb') as f:
         f.write(buf.getvalue())
+
+def save_step(filename, parts):
+    """Write solids of the opencascade engine to a STEP file, with exact surfaces, 
+    for other CAD programs. parts is a list as for save_3mf()"""
+    rows = []
+    for k, part in enumerate(parts, start=1):
+        if isinstance(part, Solid): part = (f'part {k}', part, None)
+        name, solid, color = (tuple(part) + (None,))[:3]
+        if solid.engine != 'opencascade':
+            raise EngineError(f'{name} is made of triangles, and a STEP file needs exact surfaces. Build it after badcad.engine("opencascade")')
+        if not solid.is_empty(): rows.append((name, solid.manifold, _hex_color(color)))
+    from .engines import opencascade
+    opencascade.save_step(filename, rows)

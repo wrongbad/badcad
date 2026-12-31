@@ -7,11 +7,17 @@ to name every triangle of a result, through any number of booleans.
 A Solid carries a NameTable, which maps original ids to those names, and knows
 which solids each piece came from. That is how `plate.faces.top` is found again 
 in a part that plate was built into. No mesh is looked at until a face is used.
+
+An engine with real faces has a simpler job: each face is tracked through each 
+boolean, so there is no mesh at all. What the queries need from a solid is in 
+Surfaces here, and in the class of that name in engines/opencascade.py. There, 
+one face is a whole cylinder and one edge a whole circle.
 """
 from functools import cached_property
 from itertools import count
 import numpy as np
 from manifold3d import Manifold, Mesh64
+from . import engines as _engines
 
 _new_token = count(1).__next__
 
@@ -21,6 +27,9 @@ class NameConflict(ValueError):
 
 class NameNotFound(LookupError):
     """A selector matched nothing in the solid it was used on"""
+
+class FilletError(ValueError):
+    """There is no such fillet or chamfer, or it could not be made"""
 
 
 class Origin:
@@ -154,6 +163,7 @@ def _runs(mesh):
 class Surfaces:
     """The triangles of a solid, grouped by the named surface they lie on"""
     def __init__(self, manifold, table):
+        self.body = manifold
         mesh = manifold.to_mesh64()
         self.verts = np.array(mesh.vert_properties)[:, :3]
         self.tris = np.array(mesh.tri_verts, np.int64)
@@ -198,6 +208,31 @@ class Surfaces:
         order = np.argsort(there)
         twin = order[np.searchsorted(there, back, sorter=order).clip(max=len(order)-1)]
         return start, end, twin, tri, tri[twin], there[twin] == back
+
+    def nearest_patch(self, mask, point):
+        return _nearest_patch(self, mask, point)
+
+    def edge_paths(self, mask):
+        start, end = self.half_edges[:2]
+        return [EdgePath(self.verts[p], closed, np.array(p))
+            for p, closed in _chain(list(zip(start[mask].tolist(), end[mask].tolist())))]
+
+    def on_path(self, path):
+        """Which half edges lie on one of the paths"""
+        a, b = path.vertices, np.roll(path.vertices, -1)
+        if not path.closed: a, b = a[:-1], b[:-1]
+        n = len(self.verts)
+        start, end = self.half_edges[:2]
+        return np.isin(np.minimum(start, end) * n + np.maximum(start, end), 
+            np.minimum(a, b) * n + np.maximum(a, b))
+
+    @cached_property
+    def bends(self):
+        """The cosine of the angle between the faces beside each half edge"""
+        n = self.normals
+        left, right = self.half_edges[3:5]
+        real = n.any(1) # a triangle with no area has no direction
+        return np.where(real[left] & real[right], np.sum(n[left] * n[right], 1), 1)
 
     @cached_property
     def normals(self):
@@ -248,6 +283,19 @@ def _new_pieces(s, table, base, transforms=None):
         for n, (id, transform) in enumerate(s.placed) for marks in table.marks(id, transform)}
 
 
+def _exact(body):
+    """True for a body with real faces, and not triangles"""
+    return not isinstance(body, Manifold)
+
+def _mesh_only(body, what):
+    if _exact(body):
+        raise _engines.EngineError(f'{what} works on triangles, and this solid has exact faces. Ask for them with solid.meshed()')
+
+def surfaces(body, table):
+    """The faces of a solid, grouped by the named surface they belong to"""
+    return _engines.of(body).surfaces(body, table)
+
+
 def whole(manifold, kind, name='side'):
     """Names a new original that is all one surface"""
     return manifold, _new_table(_original_id(manifold), Whole(kind, name))
@@ -256,6 +304,8 @@ def whole(manifold, kind, name='side'):
 def tag(manifold, kind, classify, id=None):
     """Names the surfaces of a new original"""
     id = _original_id(manifold) if id is None else id
+    if _exact(manifold):    # its engine knows what each face is
+        return manifold, _new_table(id, Listed({f: (kind, name) for f, name in enumerate(manifold.own)}))
     return manifold, _new_table(id, Origin(manifold, kind, classify))
 
 
@@ -264,6 +314,8 @@ def split_flat(manifold, classify):
     Gives flat faces that lie in one plane, and touch, separate ids where they 
     have separate names. Manifold sees such a pair as one face
     """
+    if _exact(manifold):
+        return manifold
     mesh = manifold.to_mesh64()
     tris = np.array(mesh.tri_verts, np.int64)
     if len(tris) == 0:
@@ -277,11 +329,14 @@ def split_flat(manifold, classify):
 
 def rename(manifold, table, name):
     """The same shape as new originals, with `name` before every name"""
-    s = Surfaces(manifold, table)
+    s = surfaces(manifold, table)
     if not s.names:
         return manifold, NameTable()
     group = np.array([p for p, _ in s.names])[s.surface]
-    result, base = build(s.verts, s.tris, group, s.face_id, manifold.get_tolerance())
+    if _exact(manifold):
+        result, base = manifold.renewed(group)
+    else:
+        result, base = build(s.verts, s.tris, group, s.face_id, manifold.get_tolerance())
     outer = _new_token()
     ids = {}
     for n, (id, _) in enumerate(s.placed):
@@ -295,6 +350,7 @@ def warp(manifold, table, function):
     Applies a function that bends a manifold. The result is made of new 
     originals, and doesn't count as the solid that it came from
     """
+    _mesh_only(manifold, 'bending a shape')
     s = Surfaces(manifold, table)
     if not s.names:
         return function(manifold), NameTable()
@@ -326,6 +382,7 @@ def replace_mesh(manifold, table, verts, tris, parent):
     manifold's mesh that each new triangle lies on. It still counts as the 
     same solid. No triangle is ever merged with its neighbors
     """
+    _mesh_only(manifold, 'refine_to_length()')
     s = Surfaces(manifold, table)
     if not s.names:
         return manifold, table
@@ -334,6 +391,8 @@ def replace_mesh(manifold, table, verts, tris, parent):
 
 def simplify(manifold, table, tolerance):
     """Fewer triangles for what still counts as the same solid"""
+    if _exact(manifold):    # it has no extra vertices to lose
+        return manifold, table
     s = Surfaces(manifold, table)
     if not s.names:
         return manifold.simplify(tolerance), table
@@ -430,7 +489,7 @@ def join(manifold, *tables):
 
     # Two of them have a name in common. It may be the very same solid, or one that is
     # gone by now, so look at what is left
-    live = [(id, transform) for _, _, id, transform in _runs(manifold.to_mesh64())]
+    live = manifold.placed() if _exact(manifold) else [(id, transform) for _, _, id, transform in _runs(manifold.to_mesh64())]
     seen = {}
     for id, transform in live:
         prefix, tokens, _ = table.entry(id)
@@ -509,7 +568,8 @@ class Faces:
     Faces that were all picked from one solid are also looked up there:
 
     a.names         full names
-    a.triangles     their corners, (n, 3, 3)
+    a.triangles     their corners, (n, 3, 3), in a manifold solid
+    a.surfaces      what each one is, such as a cylinder and its radius, in an exact solid
     """
     def __or__(self, other):
         return _BothFaces(self, other) if isinstance(other, Faces) else NotImplemented
@@ -528,7 +588,7 @@ class Faces:
         if others:
             raise TypeError(f'{self._text()} is a query over several solids. '
                 'Use part.faces(query), with the solid to look in')
-        s = Surfaces(solid.manifold, solid.names)
+        s = surfaces(solid.manifold, solid.names)
         return s, self._mask(s, solid)
 
     @property
@@ -539,7 +599,15 @@ class Faces:
     @property
     def triangles(self):
         s, mask = self._look()
+        _mesh_only(s.body, 'faces.triangles')
         return s.verts[s.tris[mask]]
+
+    @property
+    def surfaces(self):
+        s, mask = self._look()
+        if not _exact(s.body):
+            raise _engines.EngineError('a manifold solid has only flat triangles. Use faces.triangles')
+        return s.describe(mask)
 
     def __repr__(self):
         try:
@@ -606,7 +674,7 @@ class Named(Faces):
             return (', '.join(names[:40]) or 'no faces') + more
         if solid is self._from:
             raise NameNotFound(f'there is no {what} in this solid. It has: {listed(s.paths)}')
-        own = Surfaces(self._from.manifold, self._from.names)
+        own = surfaces(self._from.manifold, self._from.names)
         if not any(self._has_words(p) for p in own.paths):
             raise NameNotFound(f'there is no {what} in the solid it was picked from. '
                 f'That has: {listed(own.paths)}')
@@ -658,7 +726,7 @@ class _NearFace(Faces):
         return f'{self._faces._text()}.near{self._point}'
 
     def _mask(self, s, solid):
-        return _nearest_patch(s, self._faces._mask(s, solid), np.array(self._point, float))
+        return s.nearest_patch(self._faces._mask(s, solid), np.array(self._point, float))
 
 
 class Edges:
@@ -676,8 +744,8 @@ class Edges:
         return _NearEdge(self, (x, y, z))
 
     def _paths(self, solid):
-        s = Surfaces(solid.manifold, solid.names)
-        return _paths(s, self._mask(s, solid))
+        s = surfaces(solid.manifold, solid.names)
+        return s.edge_paths(self._mask(s, solid))
 
     def __repr__(self):
         return f'<query {self._text()}>'
@@ -713,13 +781,11 @@ class _Sharp(Edges):
         return f'{self._faces._text()}.sharp({self._angle})'
 
     def _mask(self, s, solid):
-        mask, n = self._faces._mask(s, solid), s.normals
-        start, end, _, left, right, ok = s.half_edges
-        ok = ok & (start < end) & mask[left] & mask[right]
-        real = n.any(1) # a triangle with no area has no direction
-        ok &= real[left] & real[right]
+        mask = self._faces._mask(s, solid)
+        _, _, twin, left, right, ok = s.half_edges
+        ok = ok & (np.arange(len(ok)) < twin) & mask[left] & mask[right]
         # A little more, so that a 12-sided circle has no edges over 30 degrees
-        ok &= np.sum(n[left] * n[right], 1) < np.cos(np.radians(self._angle + 1e-3))
+        ok &= s.bends < np.cos(np.radians(self._angle + 1e-3))
         if not ok.any():
             raise NameNotFound(f'no edge within these faces bends by more than {self._angle} degrees')
         return ok
@@ -747,27 +813,16 @@ class _NearEdge(Edges):
 
     def _mask(self, s, solid):
         ok = self._edges._mask(s, solid)
-        path = min(_paths(s, ok), key=lambda e: e.distance(self._point))
-        a, b = path.vertices, np.roll(path.vertices, -1)
-        if not path.closed: a, b = a[:-1], b[:-1]
-        n = len(s.verts)
-        start, end = s.half_edges[:2]
-        return ok & np.isin(np.minimum(start, end) * n + np.maximum(start, end), 
-            np.minimum(a, b) * n + np.maximum(a, b))
+        return ok & s.on_path(min(s.edge_paths(ok), key=lambda e: e.distance(self._point)))
 
 
 # These are no names for a solid, since x.faces.near is something else
 RESERVED = {n for c in (Faces, Edges) for n in dir(c) if n[0] != '_'}
 
 
-def _paths(s, mask):
-    start, end = s.half_edges[:2]
-    return [EdgePath(s.verts[p], closed, np.array(p))
-        for p, closed in _chain(list(zip(start[mask].tolist(), end[mask].tolist())))]
-
-
-def _chain(edges):
-    """Joins directed edges into paths. They end where three or more meet"""
+def _chain(edges, which=False):
+    """Joins directed edges into paths. They end where three or more meet.
+    With `which`, also gives the edges in each"""
     at = {}
     for e, (i, j) in enumerate(edges):
         at.setdefault(i, []).append(e)
@@ -776,9 +831,10 @@ def _chain(edges):
     paths = []
 
     def walk(v, e):
-        path, forward = [v], 0
+        path, forward, walked = [v], 0, []
         while True:
             used[e] = True
+            walked.append(e)
             i, j = edges[e]
             forward += 1 if i == path[-1] else -1
             path.append(j if i == path[-1] else i)
@@ -788,7 +844,8 @@ def _chain(edges):
             e = next(x for x in at[v] if x != e)
         closed = path[0] == path[-1]
         if closed: path = path[:-1]
-        paths.append((path if forward >= 0 else path[::-1], closed))
+        if forward < 0: path, walked = path[::-1], walked[::-1]
+        paths.append((path, closed, walked) if which else (path, closed))
 
     for v in at:
         if len(at[v]) != 2:

@@ -6,6 +6,7 @@ This document describes every public class, method, and function in badcad.
 
 - [Concepts](#concepts)
 - [Install and import](#install-and-import)
+- [Engines](#engines)
 - [Circle resolution](#circle-resolution)
 - [3D primitives](#3d-primitives)
 - [2D primitives](#2d-primitives)
@@ -91,6 +92,59 @@ from badcad import *
 ```
 
 This import also gives you `Manifold`, `CrossSection`, `Mesh`, `manifold3d`, and `np` (numpy).
+
+## Engines
+
+badcad can build a design in two ways, from the same source:
+
+| | `manifold` (default) | `opencascade` |
+|---|---|---|
+| A hole is | many flat strips | one cylinder |
+| Files | STL, 3MF | STEP, STL, 3MF |
+| Speed | fast | about ten times slower |
+| Fails | almost never | sometimes, on hard cuts and fillets |
+
+```python
+import badcad
+from badcad import *
+
+badcad.engine('opencascade')       # needs: pip install badcad[opencascade]
+plate, pin = cube(40, 30, 5), cylinder(20, 8).move(10, 10, -5)
+part = plate - pin
+part.faces(pin.faces.side).surfaces                  # one cylinder, radius 4
+part.edges(plate.faces.top & pin.faces.side)         # [EdgePath(circle r 4, closed, length 25.13)]
+part.step('part.step')
+```
+
+`engine(name)` sets the engine for new primitives, and returns the name of the one before. `engine()` only tells which
+one it is now. The environment variable
+`BADCAD_ENGINE` sets the first one, so a script can run on either without a change. Each solid keeps its own engine
+(`part.engine`), and solids of two engines can't be combined.
+
+In `opencascade` nothing is a mesh. Names belong to whole faces, edges are true lines and circles, and volumes and
+distances are exact. Triangles are only made for `stl()`, `threemf()`, `png()` and previews, or when you ask with
+`part.meshed()`. That gives the same solid on the `manifold` engine, with its names, for fast checks.
+
+What has no exact form raises an `EngineError`: `warp`, `smooth`, `refine`, `level_set`, `threads`, Minkowski sums,
+`project`, a twist, and `hull` of round solids (but two places of one round solid work, as for a slot). Curves that come
+from points, as in `text`, `dxf` and `PolyPath`, are still short lines.
+
+**Watch out:** OpenCascade 7.9 can give a wrong solid, with no error, where two round faces overlap and their axes are
+off parallel by about 0.00001 to 0.05 degrees. badcad gives a `NearlyParallel` warning there. To be sure of a part,
+build it on both engines and compare the volumes.
+
+### `arc(p, q, r=None, ccw=True, fn=0, through=None, n=0)`
+
+A curve between two points of a `polygon`: the shorter arc with radius `r`, or the one `through` a third point. In
+`opencascade` it stays an arc. For `manifold`, `fn` is the number of flats in a full circle, or `n` the number of points.
+
+```python
+polygon([(0, 0), (20, 0), arc((20, 10), (10, 20), 10), (0, 20)])
+```
+
+### `save_step(filename, parts)`
+
+Writes `opencascade` solids to one STEP file. `parts` is a list as for `save_3mf()`, so it can have names and colors.
 
 ## Circle resolution
 
