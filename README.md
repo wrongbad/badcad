@@ -6,6 +6,8 @@ jupyter for humans, super lean intuitive python for agents. same code, same obje
 
 two engines under one api: fast meshes for 3d prints, or exact curves and STEP files. [which one?](#two-engines)
 
+[API reference](#api-reference): `python -m badcad.docs --short`
+
 ![a bearing bracket with fillets and chamfers](img/hero.png)
 
 ```py
@@ -42,7 +44,9 @@ pip install "badcad[opencascade] @ git+https://github.com/wrongbad/badcad.git"
 
 in jupyter, a solid on the last line of a cell is a 3d preview that you can turn
 
-for the API reference, ask the installed version of badcad. start with `--short` to see what's available:
+# API reference
+
+ask the installed version of badcad. start with `--short` to see what's available:
 
     python -m badcad.docs --short          # signatures only
     python -m badcad.docs cylinder         # one function, with examples

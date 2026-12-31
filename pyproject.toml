@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "badcad"
 version = "0.2.0"
-description = "pythonic csg cad: live previews in jupyter, plain readable code for agents"
+description = "Pythonic CSG CAD with live Jupyter previews. API: python -m badcad.docs --short"
 readme = "README.md"
 license = { file = "LICENSE" }
 authors = [{ name = "wrongbad" }]
@@ -26,6 +26,7 @@ all = ["pythreejs", "nbformat", "pycairo", "svgelements", "matplotlib"]
 
 [project.urls]
 Homepage = "https://github.com/wrongbad/badcad"
+Documentation = "https://github.com/wrongbad/badcad#api-reference"
 
 [tool.setuptools.packages.find]
 include = ["badcad*"]

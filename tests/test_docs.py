@@ -1,10 +1,17 @@
 import inspect
 import re
+import runpy
 
 import pytest
 
 import badcad
 from badcad import docs
+
+
+def test_package_intro(capsys):
+    runpy.run_module('badcad', run_name='__main__')
+    assert capsys.readouterr().out.strip() == inspect.getdoc(badcad)
+    assert 'python -m badcad.docs --short' in badcad.__doc__
 
 
 def test_api_coverage():
