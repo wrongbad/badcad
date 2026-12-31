@@ -294,7 +294,6 @@ Solid(x 0..40, y 0..30, z 0..20, volume 10319.6)
 
 # credits
 
-most of the hard work is done by
 - [manifold](https://github.com/elalish/manifold) - constructive solid geometry
 - [opencascade](https://dev.opencascade.org), by way of [OCP](https://github.com/CadQuery/OCP) - exact shapes and STEP files
 - [pythreejs](https://github.com/jupyter-widgets/pythreejs) - jupyter 3d previews
