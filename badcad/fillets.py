@@ -583,7 +583,16 @@ class _Job:
 
         # and the short edges round the new fillets. Such an edge turns a corner on one face, from the edge with another
         # face to the edge with a third, where those two met in an edge that is done. The seams along a new fillet also
-        # go from one of the rest to another, but not between two such faces
+        # go from one of the rest to another, but not between two such faces. That one face may have come from two solids
+        # that lie flush, so here all faces with no edge in between are one
+        into = {}
+        def flush(x):
+            while x in into: x = into[x]
+            return x
+        for h in np.flatnonzero(~net.wall):
+            x, y = flush(own[h]), flush(across[h])
+            if x != y: into[x] = y
+        own, across, a, b = ([flush(x) for x in row] for row in (own, across, a, b))
         met = set()
         for v in {int(v) for v in net.start[done]}:
             groups = []

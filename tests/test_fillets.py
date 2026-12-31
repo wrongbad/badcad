@@ -290,6 +290,19 @@ def test_the_ball_turns_round_uneven_corners():
     new = no_fins(rounded(plate + snake, plate.faces.top & snake.faces, 2), 2)
     assert ball_fits(plate + snake, new, 2) < 1e-3
 
+def test_all_edges_of_blocks_that_lie_flush():
+    """An L of two blocks has two faces in one plane on each side. It gets the same fillets as an L of one piece"""
+    outline = lambda *points: polygon(points).extrude(20).rotate(x=90).move(0, 20, 0)
+    foot, wall = cube(40, 20, 8), cube(8, 20, 24)
+    for two, one in (
+            (foot + wall, outline((0, 0), (40, 0), (40, 8), (8, 8), (8, 24), (0, 24))),
+            (foot + wall.move(16), outline((0, 0), (40, 0), (40, 8), (24, 8), (24, 24), (16, 24), (16, 8), (0, 8))),
+            (foot + wall + wall.move(32), outline((0, 0), (40, 0), (40, 24), (32, 24), (32, 8), (8, 8), (8, 24), (0, 24)))):
+        for how in ('fillet', 'chamfer'):
+            a, b = (no_fins(getattr(x, how)(x.faces.sharp(), 2, fn=32), 2) for x in (two, one))
+            assert shape(a) == shape(b) == (1, 0)
+            assert (a.manifold - b.manifold).volume() + (b.manifold - a.manifold).volume() < .01
+
 def test_a_star_with_uneven_corners():
     star = polygon([(0, 0), (20, -12), (14, 4), (22, 20), (4, 14), (-12, 22), (-4, 5)]).extrude(12)
     for how in ('fillet', 'chamfer'):
