@@ -335,6 +335,8 @@ Returns a list with one `Solid` for each separate body.
 
 Removes separate bodies that have a volume less than `min_volume`. A boolean operation can leave a thin skin or a sliver where two faces almost touch. This method removes them.
 
+A body keeps the closed empty spaces inside it, and they do not count in its volume. Only empty spaces smaller than 0.001 are filled. A body that floats in an empty space of another body is a separate body.
+
 With `largest_only=True`, it keeps only the largest body. If no body stays, the result is an empty solid.
 
 ### Hull and Minkowski operations

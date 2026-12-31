@@ -27,6 +27,50 @@ def _range(names, box):
     n = len(names)
     return ', '.join(f'{a} {lo:.6g}..{hi:.6g}' for a, lo, hi in zip(names, box[:n], box[n:]))
 
+def _point_inside(shell):
+    """A point well inside a closed shell, away from its surface. The shell may
+    be an empty space, which has its normals turned inward"""
+    mesh = shell.to_mesh64()
+    corners = np.array(mesh.vert_properties)[:, :3][np.array(mesh.tri_verts, np.int64)]
+    normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    sizes = np.linalg.norm(normals, axis=1)
+    i = np.argmax(sizes)
+    # Go through the largest triangle, but not at its center: in a symmetric
+    # shape, rays from there would run through edges
+    p = np.array((.4871, .3019, .2110)) @ corners[i]
+    if sizes[i] == 0:
+        return p
+    reach = normals[i] / sizes[i] * (np.linalg.norm(np.ptp(corners, axis=(0, 1))) + 1.0)
+    hits = [np.array(h.position) for h in shell.ray_cast(tuple(p - reach), tuple(p + reach))]
+    a, b = max(zip(hits[::2], hits[1::2]), key=lambda ab: np.linalg.norm(ab[1] - ab[0]), default=(p, p))
+    return (a + b) / 2
+
+def _join_shells(shells, tolerance):
+    """One manifold with all these shells of another, just as they were there.
+    Manifold.compose() can't do it: that is a union, which fills empty spaces"""
+    meshes = [m.to_mesh64() for m in shells]
+    verts = np.cumsum([0] + [len(m.vert_properties) for m in meshes])
+    ends = np.cumsum([0] + [3 * len(m.tri_verts) for m in meshes])
+    def join(field, shift=None):
+        parts = [np.array(getattr(m, field)) for m in meshes]
+        if shift is not None:
+            parts = [a + n.astype(a.dtype) for a, n in zip(parts, shift)]
+        return np.concatenate(parts)
+    return Manifold(manifold3d.Mesh64(
+        # calculate_curvature() can leave NaN, which a mesh may not have
+        np.nan_to_num(join('vert_properties')), join('tri_verts', verts),
+        merge_from_vert=join('merge_from_vert', verts),
+        merge_to_vert=join('merge_to_vert', verts),
+        # each mesh ends its run_index with the end of its last run
+        run_index=np.append(np.concatenate([np.array(m.run_index)[:-1] + n.astype(np.uint64) 
+            for m, n in zip(meshes, ends)]), ends[-1].astype(np.uint64)),
+        run_original_id=join('run_original_id'),
+        run_transform=join('run_transform'),
+        run_flags=join('run_flags'),
+        face_id=join('face_id'),
+        tolerance=tolerance,
+    ))
+
 def _preview(thing, draw, **kwargs):
     try:
         return draw()._repr_mimebundle_(**kwargs)
@@ -160,12 +204,37 @@ class Solid:
     def prune(self, min_volume=1e-3, largest_only=False):
         """Drop separate bodies smaller than `min_volume` (mm^3): the thin
         skins and slivers that booleans can leave where faces almost meet.
-        With largest_only=True, keep only the biggest body."""
-        parts = sorted(self.manifold.decompose(), key=lambda m: m.volume(), reverse=True)
+        With largest_only=True, keep only the biggest body.
+
+        A body keeps the closed empty spaces inside it, and they don't count
+        in its volume. Only those below 0.001 mm^3 are slivers too, and are
+        filled. A body that floats in an empty space of another is separate."""
+        # Each shell is the outside of a body, or, with a negative volume, the
+        # wall of an empty space inside one
+        shells = sorted(((m.volume(), m) for m in self.manifold.decompose()), key=lambda s: s[0], reverse=True)
+        bodies = [[s] for s in shells if s[0] >= 0]
+        for space in shells[len(bodies):]:
+            if -space[0] < min(min_volume, 1e-3):
+                continue
+            point = _point_inside(space[1])
+            # The smallest body around it. One that floats in it is smaller yet
+            for body in reversed(bodies):
+                volume, outside = body[0]
+                if volume > -space[0] and Solid(outside).contains(point):
+                    body.append(space)
+                    break
+        def size(body): return sum(volume for volume, _ in body)
+        bodies = sorted((b for b in bodies if size(b) >= min_volume), key=size, reverse=True)
         if largest_only:
-            parts = parts[:1]
-        parts = [m for m in parts if m.volume() >= min_volume]
-        return self._with(Manifold.compose(parts)) if parts else Solid()
+            bodies = bodies[:1]
+        kept = [m for body in bodies for _, m in body]
+        if not kept:
+            return Solid()
+        if len(kept) == len(bodies):
+            return self._with(Manifold.compose(kept))
+        if len(kept) == len(shells):
+            return self._with(self.manifold)
+        return self._with(_join_shells(kept, self.manifold.get_tolerance()))
 
     def contains(self, point):
         """True if `point` is inside the solid.
