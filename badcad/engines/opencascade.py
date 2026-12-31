@@ -16,38 +16,49 @@ import numpy as np
 from manifold3d import Error, FillRule, JoinType, Manifold, Mesh64, OpType
 from OCP import GeomAbs, TopAbs
 from OCP.Bnd import Bnd_Box
+from OCP.BOPAlgo import BOPAlgo_Tools
+from OCP.BOPTools import BOPTools_AlgoTools3D
 from OCP.BRep import BRep_Builder, BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 from OCP.BRepBndLib import BRepBndLib
 from OCP.BRepBuilderAPI import (BRepBuilderAPI_GTransform, BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace,
     BRepBuilderAPI_MakeSolid, BRepBuilderAPI_MakeVertex, BRepBuilderAPI_MakeWire, BRepBuilderAPI_Sewing, BRepBuilderAPI_Transform)
+from OCP.BRepCheck import BRepCheck_Analyzer
 from OCP.BRepClass import BRepClass_FaceClassifier
 from OCP.BRepClass3d import BRepClass3d_SolidClassifier
 from OCP.BRepExtrema import BRepExtrema_DistShapeShape
 from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet
 from OCP.BRepGProp import BRepGProp
+from OCP.BRepLib import BRepLib
 from OCP.BRepLProp import BRepLProp_SLProps
 from OCP.BRepMesh import BRepMesh_IncrementalMesh
-from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeOffset, BRepOffsetAPI_ThruSections
+from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeOffset, BRepOffsetAPI_MakePipeShell, BRepOffsetAPI_ThruSections
 from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCone, BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakePrism,
     BRepPrimAPI_MakeRevol, BRepPrimAPI_MakeSphere)
 from OCP.BRepTools import BRepTools, BRepTools_WireExplorer
 from OCP.GC import GC_MakeArcOfCircle
 from OCP.GProp import GProp_GProps
+from OCP.Geom import Geom_BSplineCurve, Geom_CylindricalSurface
+from OCP.Geom2d import Geom2d_Line
+from OCP.IntTools import IntTools_Context
 from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
 from OCP.TopExp import TopExp, TopExp_Explorer
 from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS, TopoDS_Compound
+from OCP.TColStd import TColStd_Array1OfInteger, TColStd_Array1OfReal
+from OCP.TColgp import TColgp_Array1OfPnt
 from OCP.TopTools import TopTools_IndexedMapOfShape, TopTools_ListOfShape
-from OCP.gp import gp_Ax1, gp_Ax2, gp_Circ, gp_Dir, gp_GTrsf, gp_Pln, gp_Pnt, gp_Pnt2d, gp_Trsf, gp_Vec
+from OCP.gp import gp_Ax1, gp_Ax2, gp_Ax3, gp_Circ, gp_Dir, gp_Dir2d, gp_Elips, gp_GTrsf, gp_Pln, gp_Pnt, gp_Pnt2d, gp_Trsf, gp_Vec
 from . import EngineError
-from ..path import Arc
+from .manifold import flats
+from ..path import Arc, Curve, Helix
 
 NAME = 'opencascade'
 
 FUZZ = 1e-5         # mm. Booleans join faces and edges that are this close
 NEARLY = 1e-8, 2e-3 # radians. See _warn_nearly_parallel
+ARCS = 0.01         # radians. How far arcs may turn away from a free curve, for offset()
 CHORD, TURN = 0.005, 0.1    # mm and radians: how far flats may be off, when something asks for a mesh
 
 STILL = np.eye(4, 3)
@@ -541,6 +552,52 @@ def sweep(shape, p, t, r, ang, closed=False):
         places.append(TopoDS.Wire_s(_transform(wire, np.column_stack((cos(a) * x + sin(a) * y, cos(a) * y - sin(a) * x, z, o)))))
     return _sections(places, ('start', 'end'))
 
+def sweep_curve(shape, path, x):
+    """Moves a shape along a curve in space. x: where its x axis goes at the start"""
+    if isinstance(path, Helix):
+        # A straight line on a cylinder, rolled up
+        around = Geom_CylindricalSurface(gp_Ax3(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), path.r)
+        turn, rise = 2 * pi * path.turns * (-1 if path.lefty else 1), path.pitch * path.turns
+        size = float(np.hypot(turn, rise))
+        spine = BRepBuilderAPI_MakeEdge(Geom2d_Line(gp_Pnt2d(0, 0), gp_Dir2d(turn, rise)), around, 0.0, size).Edge()
+        BRepLib.BuildCurves3d_s(spine)
+        y = np.array((0, turn * path.r, rise))
+    else:
+        if path.ctrl.shape[1] != 3: raise ValueError('a path needs points in space, (x, y, z)')
+        c = _spline(path, path.p, path.q)
+        spine = BRepBuilderAPI_MakeEdge(c).Edge()
+        at, v = gp_Pnt(), gp_Vec()
+        c.D1(c.FirstParameter(), at, v)
+        y = np.array((v.X(), v.Y(), v.Z()))
+    z = y / np.linalg.norm(y)
+    x = x - (x @ z) * z
+    x /= np.linalg.norm(x)
+    place, spine = np.column_stack((x, np.cross(z, x), z, path.p)), _join([spine])
+    def along(wire):
+        pipe = BRepOffsetAPI_MakePipeShell(spine)
+        pipe.SetDiscreteMode()      # turns as little as it can
+        pipe.SetTolerance(1e-4, 1e-4, 1e-2)
+        pipe.Add(TopoDS.Wire_s(_transform(wire, place)), False, False)
+        pipe.Build()
+        if not pipe.IsDone() or not pipe.MakeSolid(): raise EngineError('opencascade could not sweep this shape')
+        return pipe.Shape()
+    solids = []
+    for f in _faces(shape.shape):
+        outer = BRepTools.OuterWire_s(f)
+        solid, holes = along(outer), [along(w) for w in _wires(f) if not w.IsSame(outer)]
+        solids.append(_combine([solid, *holes], OpType.Subtract).Shape() if holes else solid)
+    shape = _compound([s if _volume(s) > 0 else s.Reversed() for x in solids for s in _solids(x)])
+    if not BRepCheck_Analyzer(shape).IsValid(): raise EngineError('opencascade could not sweep this shape. Is it larger than the bends?')
+    def name(f):
+        s = BRepAdaptor_Surface(f)
+        if s.GetType() != GeomAbs.GeomAbs_Plane: return 'side'
+        n, o = _normal(f), _at(s.Plane().Location())
+        if n @ z < -1 + 1e-6 and abs((o - path.p) @ z) < 1e-4: return 'start'
+        return 'end' if abs((o - path.q) @ n) < 1e-4 and abs(n @ last) > 1 - 1e-4 else 'side'
+    last = path.at(1) - path.at(1 - 1e-6)
+    last /= np.linalg.norm(last)
+    return _new(shape, tuple(map(name, _faces(shape))))
+
 def fillet(part, query, r, sharp=40, uneven=None, fn=0, kind='fillet'):
     from .. import names
     from ..badcad import Solid
@@ -789,19 +846,11 @@ class Region:
     def simplify(self, eps): return self
 
     def offset(self, delta, join_type=JoinType.Miter, miter_limit=2, circular_segments=0):
-        if join_type == JoinType.Square: raise _no("offset() with square joins")
         if not self._n or delta == 0: return self
-        def grown(wire, by):
-            o = BRepOffsetAPI_MakeOffset(_face(wire), GeomAbs.GeomAbs_Arc if join_type == JoinType.Round else GeomAbs.GeomAbs_Intersection, False)
-            o.Perform(float(by), 0.0)
-            if not o.IsDone(): raise EngineError(f'opencascade could not offset this shape by {delta}')
-            return Region() if o.Shape().IsNull() else _fill(_wires(o.Shape()))
-        out = []
-        for f in _faces(self.shape):    # one outline at a time, since a ring as a whole may fail
-            outer = BRepTools.OuterWire_s(f)
-            holes = [w for w in _wires(f) if not w.IsSame(outer)]
-            out.append(boolean_shapes([grown(outer, delta), *(grown(w, -delta) for w in holes)], OpType.Subtract))
-        return boolean_shapes(out, OpType.Add)
+        limit = {JoinType.Round: 0, JoinType.Square: 1}.get(join_type, max(miter_limit, 1))
+        paths, folds = zip(*(_moved(steps, float(delta), limit) for f in _faces(self.shape) for steps in _steps(f)))
+        wires = [_wire(p, 1e-3 if _free(self.shape) else 2 * FUZZ) for p in paths]    # it can't mesh the shortest of the arcs
+        return _regions(wires, paths, FillRule.Positive) if any(folds) or _crossing(wires) else _fill(wires)
 
     def extrude(self, height, n_divisions=0, twist_degrees=0, scale_top=(1, 1)):
         if twist_degrees: raise _no('extrude() with a twist')
@@ -843,6 +892,104 @@ FLAT = gp_Pln(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1))
 
 def _face(wire): return BRepBuilderAPI_MakeFace(FLAT, wire, True).Face()
 
+def _free(shape):
+    """True if any edge is neither a line nor an arc"""
+    return any(BRepAdaptor_Curve(e).GetType() not in (GeomAbs.GeomAbs_Line, GeomAbs.GeomAbs_Circle) for e in _all(shape, TopAbs.TopAbs_EDGE, TopoDS.Edge_s))
+
+def _steps(face):
+    """The outlines of a face, each a list of lines (p, q) and Arcs, with the face on their left"""
+    if _free(face):
+        face = BRepOffsetAPI_MakeOffset.ConvertFace_s(face, ARCS)   # free curves become rows of arcs, within 0.0001 mm
+    outer, out = BRepTools.OuterWire_s(face), []
+    for wire in _wires(face):
+        steps, x = [], BRepTools_WireExplorer(wire)
+        while x.More():
+            e = x.Current()
+            c = BRepAdaptor_Curve(e)
+            a, b = c.FirstParameter(), c.LastParameter()
+            if e.Orientation() == TopAbs.TopAbs_REVERSED: a, b = b, a
+            p, q = (_at(c.Value(t))[:2] for t in (a, b))
+            if c.GetType() == GeomAbs.GeomAbs_Line: steps.append((p, q))
+            else: steps.append(Arc(p, q, _at(c.Circle().Location())[:2], (b - a) * np.sign(_at(c.Circle().Axis().Direction())[2])))
+            x.Next()
+        ring = np.array(flats([v for s in steps for v in ([s] if isinstance(s, Arc) else s)], lambda r: 90))
+        area = np.sum(ring[:, 0] * np.roll(ring[:, 1], -1) - ring[:, 1] * np.roll(ring[:, 0], -1))
+        if (area > 0) != wire.IsSame(outer): steps = [s.reversed() if isinstance(s, Arc) else s[::-1] for s in reversed(steps)]
+        out.append(steps)
+    return out
+
+def _moved(steps, by, limit):
+    """An outline after an offset, before anything is done about where it crosses itself, and if it folds back
+    somewhere. limit: 0 for round corners, 1 for square ones, or how far, in offsets, a sharp corner may reach"""
+    d, side = abs(by), np.sign(by)
+    def way(s, end):    # the direction of travel
+        if not isinstance(s, Arc): v = s[1] - s[0]
+        else:
+            x, y = (s.q if end else s.p) - s.center
+            v = np.array((-y, x)) * np.sign(s.turn)
+        return v / np.hypot(*v)
+    out, folds = [], False
+    for s, then in zip(steps, steps[1:] + steps[:1]):
+        a, b = way(s, True), way(then, False)
+        p, q = (s.p, s.q) if isinstance(s, Arc) else s
+        first, m, n = (by * np.array((t[1], -t[0])) for t in (way(s, False), a, b))
+        if not isinstance(s, Arc): out += [p + first, q + m]
+        elif s.r + by * np.sign(s.turn) > 1e-5: out.append(Arc(p + first, q + m, s.center, s.turn))
+        else:   # the offset goes past the center, so what it covers is a slice, whose sides are on the way to p and from q
+            out += [p + first, s.center, q + m]
+            folds = True
+        # The corner after it
+        cross, dot = a[0] * b[1] - a[1] * b[0], float(np.clip(a @ b, -1, 1))
+        c = ((1 + dot) / 2)**.5     # cos of half the turn
+        opens = side * cross > 0 or dot < -1 + 1e-9
+        if c > 1 - 1e-5:    # hardly one
+            if opens and c < 1 - 1e-12: out.append(q + (m + n) / (2 * c * c))
+        elif not opens:
+            out.append(q)
+            folds = True
+        elif not limit: out.append(Arc(q + m, q + n, q, side * acos(dot)))
+        elif c * limit > 1: out.append(q + (m + n) / (2 * c * c))
+        else:
+            k = d * (1 - c) / (1 - c * c)**.5
+            out += [q + m + a * k, q + n - b * k]
+        out.append(q + n)
+    return out, folds
+
+def _regions(wires, outlines, rule):
+    """The shape inside outlines that cross each other or themselves. They cut the plane into regions, and how
+    often the outlines go round a region tells if it is in"""
+    lines, faces = TopoDS_Compound(), TopoDS_Compound()
+    if BOPAlgo_Tools.EdgesToWires_s(_compound([e for w in wires for e in _all(w, TopAbs.TopAbs_EDGE, TopoDS.Edge_s)]), lines): raise EngineError('opencascade could not split these outlines')
+    BOPAlgo_Tools.WiresToFaces_s(lines, faces)
+    inside = {FillRule.EvenOdd: lambda n: n % 2, FillRule.NonZero: lambda n: n != 0, FillRule.Positive: lambda n: n > 0, FillRule.Negative: lambda n: n < 0}[rule]
+    rings = [np.array(flats(o, lambda r: 720)) for o in outlines]
+    def turns(x, y):
+        n = 0
+        for r in rings:
+            (ax, ay), (bx, by) = r.T, np.roll(r, -1, axis=0).T
+            left = (bx - ax) * (y - ay) - (x - ax) * (by - ay)
+            n += int(((ay <= y) & (by > y) & (left > 0)).sum()) - int(((ay > y) & (by <= y) & (left < 0)).sum())
+        return n
+    context = IntTools_Context()
+    def kept(f):
+        p = gp_Pnt()
+        return BOPTools_AlgoTools3D.PointInFace_s(f, p, gp_Pnt2d(), context) == 0 and inside(turns(p.X(), p.Y()))
+    keep = [f if _normal(f)[2] > 0 else TopoDS.Face_s(f.Reversed()) for f in _faces(faces) if kept(f)]
+    if not keep: return Region()
+    # It can miss a region that others surround, which then looks like a hole, and leave open ends and slivers of no width
+    def wide(w): return BRep_Tool.IsClosed_s(w) and 2 * abs(_area(_face(w))) > FUZZ * _measure(BRepGProp.LinearProperties_s, w).Mass()
+    out = []
+    for f in _faces(_merge(_compound(keep))):
+        outer = BRepTools.OuterWire_s(f)
+        if wide(outer): out += [outer, *(w for w in _wires(f) if not w.IsSame(outer) and wide(w) and not kept(_face(w)))]
+    return _fill(out)
+
+def _crossing(wires):
+    """True if outlines cross or touch, each other or themselves"""
+    boxes = [_box(w) for w in wires]
+    return any(not BRepCheck_Analyzer(_face(w)).IsValid() for w in wires) or any(
+        not _apart(a, b, 0) and BRepExtrema_DistShapeShape(v, w).Value() < 1e-6 for i, (a, v) in enumerate(zip(boxes, wires)) for b, w in zip(boxes[:i], wires))
+
 def _fill(wires):
     """The shape inside some outlines that don't cross. One inside another is a hole, and so on"""
     faces = sorted((_face(w) for w in wires), key=lambda f: -abs(_area(f)))
@@ -859,40 +1006,88 @@ def _fill(wires):
         else: out = Region(_compound([*_faces(out.shape), *_faces(ring.shape)]))
     return out
 
-def _wire(outline):
-    """A closed wire through points and Arcs"""
+def _spline(curve, p, q):
+    """A Curve as opencascade has them, from exactly p to exactly q"""
+    fill = lambda array, values: [array.SetValue(i, v) for i, v in enumerate(values, 1)] and array
+    solid = lambda x: gp_Pnt(*map(float, x), *[0.0] * (3 - len(x)))
+    knots, counts = np.unique(curve.knots, return_counts=True)
+    n, d = len(curve.ctrl), curve.degree
+    if counts[0] > d + 1 or counts[-1] > d + 1 or (counts[1:-1] > d).any(): raise ValueError('this curve has a gap in it')
+    poles = fill(TColgp_Array1OfPnt(1, n), map(solid, curve.ctrl))
+    weights = [] if curve.weights is None else [fill(TColStd_Array1OfReal(1, n), curve.weights.tolist())]
+    out = Geom_BSplineCurve(poles, *weights, fill(TColStd_Array1OfReal(1, len(knots)), knots.tolist()),
+        fill(TColStd_Array1OfInteger(1, len(knots)), counts.tolist()), d, False)
+    if counts[0] <= d or counts[-1] <= d: out.Segment(*map(float, curve.span))
+    out.SetPole(1, solid(p))
+    out.SetPole(out.NbPoles(), solid(q))
+    # Knots that it is just as smooth without
+    for i in range(out.NbKnots() - 1, 1, -1):
+        while out.Multiplicity(i) > 1 and out.RemoveKnot(i, out.Multiplicity(i) - 1, 1e-9): pass
+    return out
+
+def _straight(curve):
+    """True for a Curve that is just a line"""
+    d = curve.q - curve.p
+    n = d @ d
+    if n < 1e-12: return False
+    v = curve.ctrl - curve.p
+    along = v @ d / n
+    return bool((np.linalg.norm(v - along[:, None] * d, axis=1) < 1e-9).all() and (np.diff(along) >= -1e-9).all())
+
+def _wire(outline, weld=1e-6):
+    """A closed wire through points, Arcs and Curves. Points closer than weld are one"""
     steps, here = [], None
     def go(p):
         nonlocal here
         p = np.array(p, float)
-        if here is not None and np.hypot(*(p - here)) > 1e-6: steps.append((here, p, None))
-        if here is None or np.hypot(*(p - here)) > 1e-6: here = p
+        if here is not None and np.hypot(*(p - here)) > weld: steps.append((here, p, None))
+        if here is None or np.hypot(*(p - here)) > weld: here = p
     items = list(outline)
     for item in items:
-        if not isinstance(item, Arc): go(item)
-        else:
+        if isinstance(item, Curve) and _straight(item):
             go(item.p)
-            steps.append((here, item.q, item.at(0.5)))
+            go(item.q)
+        elif isinstance(item, (Arc, Curve)):
+            go(item.p)
+            if isinstance(item, Arc) and item.r * abs(item.turn) < weld: continue
+            steps.append((here, item.q, item))
             here = item.q
-    first = items[0].p if isinstance(items[0], Arc) else np.array(items[0], float)
+        else: go(item)
+    first = items[0].p if isinstance(items[0], (Arc, Curve)) else np.array(items[0], float)
     go(first)
-    if len(steps) < 2: raise ValueError('an outline needs an area')
-    at = [BRepBuilderAPI_MakeVertex(gp_Pnt(float(p[0]), float(p[1]), 0)).Vertex() for p, _, _ in steps]
+    if len(steps) > 1 and np.hypot(*(here - first)) > 0: steps[-1] = (steps[-1][0], first, steps[-1][2])
+    if not steps or len(steps) == 1 and steps[0][2] is None: raise ValueError('an outline needs an area')
+    flat = lambda p: gp_Pnt(float(p[0]), float(p[1]), 0.0)
+    if len(steps) == 1 and isinstance(steps[0][2], Arc):    # all of a circle
+        c = steps[0][2]
+        return _join([BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(flat(c.center), gp_Dir(0, 0, 1)), c.r)).Edge()])
+    at = [BRepBuilderAPI_MakeVertex(flat(p)).Vertex() for p, _, _ in steps]
+    spots = [p for p, _, _ in steps]
     edges = []
-    for (p, q, mid), a, b in zip(steps, at, at[1:] + at[:1]):
-        if mid is None: edges.append(BRepBuilderAPI_MakeEdge(a, b).Edge())
+    for (p, _, item), q, a, b in zip(steps, spots[1:] + spots[:1], at, at[1:] + at[:1]):
+        if item is None: edges.append(BRepBuilderAPI_MakeEdge(a, b).Edge())
+        elif isinstance(item, Arc):
+            mid = item.at(0.5) + ((p - item.p) + (q - item.q)) / 2      # it keeps its bend if its ends were moved to join on
+            edges.append(BRepBuilderAPI_MakeEdge(GC_MakeArcOfCircle(flat(p), flat(mid), flat(q)).Value(), a, b).Edge())
         else:
-            curve = GC_MakeArcOfCircle(*(gp_Pnt(float(x[0]), float(x[1]), 0) for x in (p, mid, q))).Value()
-            edges.append(BRepBuilderAPI_MakeEdge(curve, a, b).Edge())
+            c = _spline(item, p, q)
+            edges.append(BRepBuilderAPI_MakeEdge(c, a, b, c.FirstParameter(), c.LastParameter()).Edge())
     return _join(edges)
 
 def polygons(outlines, rule=FillRule.EvenOdd):
-    outlines = [o for o in outlines if len(o)]
-    return _fill([_wire(o) for o in outlines]) if outlines else Region()
+    outlines = [list(o) for o in outlines if len(o)]
+    if not outlines: return Region()
+    wires = [_wire(o) for o in outlines]
+    return _regions(wires, outlines, rule) if rule != FillRule.EvenOdd or _crossing(wires) else _fill(wires)
 
 def circle(r, fn=0, outer=False):
     edge = BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), float(r))).Edge()
     return Region(_face(BRepBuilderAPI_MakeWire(edge).Wire()))
+
+def ellipse(x, y, fn=0):
+    if abs(x - y) < 1e-9: return circle(x / 2)
+    axes = gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1), gp_Dir(1, 0, 0) if x > y else gp_Dir(0, 1, 0))
+    return Region(_face(_join([BRepBuilderAPI_MakeEdge(gp_Elips(axes, max(x, y) / 2, min(x, y) / 2)).Edge()])))
 
 def square(x, y, center=False):
     a, b = (-x/2, -y/2) if center else (0, 0)
@@ -1000,26 +1195,90 @@ def meshed(body):
     if out.status() != Error.NoError: raise EngineError(f'the mesh of this solid is not closed: {out.status().name}')
     return out
 
+def _hush():
+    """The STEP reader and writer print a lot"""
+    from OCP.Message import Message, Message_PrinterOStream
+    Message.DefaultMessenger_s().RemovePrinters(Message_PrinterOStream.get_type_descriptor_s())
+
+PLAIN = 'SOLID', 'COMPOUND', 'SHELL'     # what a part without a name is called in a STEP file
+
+def read_step(filename):
+    """[(name, solids, color as #RRGGBB or None)] for each part, moved to its place in the assembly"""
+    from OCP.IFSelect import IFSelect_RetDone
+    from OCP.Quantity import Quantity_Color
+    from OCP.STEPCAFControl import STEPCAFControl_Reader
+    from OCP.TCollection import TCollection_ExtendedString
+    from OCP.TDF import TDF_Label, TDF_LabelSequence
+    from OCP.TDataStd import TDataStd_Name
+    from OCP.TDocStd import TDocStd_Document
+    from OCP.XCAFDoc import XCAFDoc_ColorGen, XCAFDoc_ColorSurf, XCAFDoc_ColorTool, XCAFDoc_DocumentTool, XCAFDoc_ShapeTool
+    open(filename, 'rb').close()    # for the usual error if it isn't there
+    _hush()
+    doc = TDocStd_Document(TCollection_ExtendedString('XmlOcaf'))
+    r = STEPCAFControl_Reader()
+    r.SetNameMode(True)
+    r.SetColorMode(True)
+    if r.ReadFile(str(filename)) != IFSelect_RetDone or not r.Transfer(doc): raise ValueError(f'{filename} is not a STEP file that opencascade can read')
+    shapes, colors = (tool(doc.Main()) for tool in (XCAFDoc_DocumentTool.ShapeTool_s, XCAFDoc_DocumentTool.ColorTool_s))
+    def name(label):
+        n = TDataStd_Name()
+        return n.Get().ToExtString() if label.FindAttribute(TDataStd_Name.GetID_s(), n) else ''
+    def color(*things):
+        c = Quantity_Color()
+        for x in things:
+            for kind in (XCAFDoc_ColorSurf, XCAFDoc_ColorGen):
+                if (XCAFDoc_ColorTool.GetColor_s if isinstance(x, TDF_Label) else colors.GetColor)(x, kind, c): return Quantity_Color.ColorToHex_s(c).ToCString()
+    out = []
+    def walk(label, place, title, paint):
+        part = TDF_Label()
+        if XCAFDoc_ShapeTool.GetReferredShape_s(label, part):   # one use of a part
+            walk(part, place.Multiplied(XCAFDoc_ShapeTool.GetLocation_s(label)), next((n for n in (name(part), name(label)) if n and n not in PLAIN), title), color(label) or paint)
+        elif XCAFDoc_ShapeTool.IsAssembly_s(label):
+            uses = TDF_LabelSequence()
+            XCAFDoc_ShapeTool.GetComponents_s(label, uses)
+            for i in range(1, uses.Length() + 1): walk(uses.Value(i), place, title, paint or color(label))
+        else:
+            shape = XCAFDoc_ShapeTool.GetShape_s(label)
+            solids = [s if _volume(s) > 0 else TopoDS.Solid_s(s.Reversed()) for s in _solids(shape)]
+            if not solids: return warnings.warn(f'{title or "a part"} in {filename} has no solids, so it is left out')
+            out.append((title or f'part {len(out) + 1}', [s.Moved(place) for s in solids], paint or color(label) or color(*solids, *_faces(solids[0]))))
+    top = TDF_LabelSequence()
+    shapes.GetFreeShapes(top)
+    for i in range(1, top.Length() + 1): walk(top.Value(i), TopLoc_Location(), name(top.Value(i)), None)
+    if not out: raise ValueError(f'{filename} has no solids')
+    return out
+
+def numbered(shapes, first=1):
+    """One original, whose faces are named face1, face2 and so on"""
+    shape = _compound(shapes)
+    return _new(shape, tuple(f'face{first + k}' for k in range(_map(shape, TopAbs.TopAbs_FACE).Extent())))
+
 def save_step(filename, parts):
     """parts: (name, body, color as #RRGGBB or None)"""
     from OCP.IFSelect import IFSelect_RetDone
-    from OCP.Message import Message, Message_PrinterOStream
     from OCP.Quantity import Quantity_Color, Quantity_TOC_sRGB
     from OCP.STEPCAFControl import STEPCAFControl_Writer
     from OCP.TCollection import TCollection_ExtendedString
+    from OCP.TDF import TDF_Label
     from OCP.TDataStd import TDataStd_Name
     from OCP.TDocStd import TDocStd_Document
-    from OCP.XCAFDoc import XCAFDoc_ColorSurf, XCAFDoc_DocumentTool
-    Message.DefaultMessenger_s().RemovePrinters(Message_PrinterOStream.get_type_descriptor_s())    # it is very chatty
+    from OCP.XCAFDoc import XCAFDoc_ColorSurf, XCAFDoc_DocumentTool, XCAFDoc_ShapeTool
+    _hush()
     doc = TDocStd_Document(TCollection_ExtendedString('XmlOcaf'))
     shapes, colors = (tool(doc.Main()) for tool in (XCAFDoc_DocumentTool.ShapeTool_s, XCAFDoc_DocumentTool.ColorTool_s))
+    inner = {}
     for name, body, color in parts:
         shape = body.solids[0] if len(body.solids) == 1 else body.shape
         label = shapes.AddShape(shape, False)
-        TDataStd_Name.Set_s(label, TCollection_ExtendedString(str(name)))
+        TDataStd_Name.Set_s(label, TCollection_ExtendedString(str(name), True))
+        part = TDF_Label()
+        if XCAFDoc_ShapeTool.GetReferredShape_s(label, part): inner.setdefault(part.Tag(), (part, set()))[1].add(str(name))
         if color:
             c = [int(color[i:i+2], 16) / 255 for i in (1, 3, 5)]
             colors.SetColor(label, Quantity_Color(*c, Quantity_TOC_sRGB), XCAFDoc_ColorSurf)
+    # A part that is moved from where it was made is one use of another, which should have the name too
+    for part, names in inner.values():
+        if len(names) == 1: TDataStd_Name.Set_s(part, TCollection_ExtendedString(*names, True))
     w = STEPCAFControl_Writer()
     if not w.Transfer(doc) or w.Write(str(filename)) != IFSelect_RetDone: raise EngineError(f'could not write {filename}')
 

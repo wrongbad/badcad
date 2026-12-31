@@ -36,6 +36,10 @@ def of(body):
     """The engine that a body belongs to"""
     return getattr(body, 'engine', None) or import_module('.manifold', __name__)
 
+def flat_path(path):
+    """Points along a curve in space"""
+    return import_module('.manifold', __name__).path_points(path)
+
 def same(a, b):
     """Raises an error if two bodies are of different engines"""
     if of(a) is not of(b):

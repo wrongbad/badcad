@@ -9,10 +9,10 @@ from xml.sax.saxutils import quoteattr
 from .display import display
 from .normals import triangle_normals
 from .loft import polygon_nearest_alignment
-from .path import PolyPath, Arc, arc
+from .path import PolyPath, Arc, Curve, arc, bezier, helix, spline
 from .text import text2svg
-from .svg import svg2polygons
-from .dxf import dxf2polygons
+from .svg import svg2polygons, svg2outlines
+from .dxf import dxf2polygons, dxf2outlines
 from . import names as _names
 from .names import NameConflict, NameNotFound
 from .names import FilletError
@@ -747,12 +747,16 @@ def sphere(d=1, r=None, fn=0):
 def circle(d=1, r=None, fn=0, outer=False):
     return Shape(_engines.current().circle(r or d/2, fn, outer))
 
+def ellipse(x=2, y=1, fn=0):
+    """An ellipse that is x wide and y high, round (0, 0)"""
+    return Shape(_engines.current().ellipse(x, y, fn))
+
 def square(x=1, y=1, center=False):
     return Shape(_engines.current().square(x, y, center))
 
 def polygon(points, fill_rule='even_odd'):
-    """A Shape from its corners, in order. An Arc between two of them is a curve, 
-    as in polygon([(0, 0), (10, 0), arc((10, 5), (5, 10), 5), (0, 10)])"""
+    """A Shape from its corners, in order. An arc(), bezier() or spline() between 
+    two of them is a curve, as in polygon([(0, 0), (10, 0), arc((10, 5), (5, 10), 5), (0, 10)])"""
     return polygons([points], fill_rule)
 
 def polygons(outlines, fill_rule='even_odd'):
@@ -789,10 +793,10 @@ def dxf(filename=None, data=None, fn=64, on_unknown=None, spline_tol=0.005):
     if data is None:
         with open(filename, encoding='latin-1') as f:
             data = f.read()
-    polys = dxf2polygons(data, fn=fn, on_unknown=on_unknown, spline_tol=spline_tol)
+    polys = dxf2outlines(data, fn=fn, on_unknown=on_unknown, spline_tol=spline_tol)
     return polygons(polys)
 
-def _frames(path, closed, x_axis):
+def _frames(path, closed, x_axis, ends=None):
     # rotation minimising frames along the path (double reflection method)
     p = np.asarray(path, dtype=float)
     d = np.diff(np.vstack([p, p[:1]]) if closed else p, axis=0)
@@ -801,6 +805,8 @@ def _frames(path, closed, x_axis):
         t = d + np.roll(d, 1, axis=0)
     else:
         t = np.vstack([d[:1], d[:-1] + d[1:], d[-1:]])
+    if ends:    # the directions of a curve there, which its first and last flats only come near
+        t[0], t[-1] = ends
     t /= np.linalg.norm(t, axis=1)[:, None]
     if x_axis is None:
         x_axis = (1, 0, 0) if abs(t[0][2]) > 0.9 else (0, 0, 1)
@@ -838,7 +844,8 @@ def sweep(shape, path, twist=0, closed=False, x_axis=None):
     """Move the 2D `shape` along a 3D polyline and return the Solid it
     fills.
 
-    path is an (N, 3) array of points. At each point, the shape lies in
+    path is an (N, 3) array of points, or a curve in space: a helix(), or a 
+    spline() or bezier() of 3D points. At each point, the shape lies in
     the plane at right angles to the path, with its (0, 0) on the path.
     The frame turns as little as it can along the path (a rotation
     minimising frame), so a helix or a bent tube does not twist. Shape +x
@@ -850,15 +857,24 @@ def sweep(shape, path, twist=0, closed=False, x_axis=None):
     The shape can have holes. Use many points on a curve, and keep the
     bend radius larger than the shape, or the sides cut through each
     other."""
-    p, t, r, s, err = _frames(path, closed, x_axis)
     e = _engines.of(shape.cross_section)
+    if not hasattr(path, 'at'):
+        p, t, r, s, err = _frames(path, closed, x_axis)
+    else:
+        if closed: raise ValueError('closed is for a path of points')
+        # The start of the curve says where the shape's x goes
+        points = np.array(_engines.flat_path(path))
+        p, t, r, s, err = _frames(points, closed, x_axis, (path.at(1e-6) - path.at(0), path.at(1) - path.at(1 - 1e-6)))
+        if e.NAME != 'manifold':
+            if twist: raise EngineError(f'the {e.NAME} engine has no sweep() with a twist along a curve')
+            return Solid(*_names.tag(e.sweep_curve(shape.cross_section, path, r[0]), 'sweep', None))
     m = e.sweep(shape.cross_section, p, t, r, np.radians(twist) * s - err * s, closed)
     if closed:
         return Solid(*_names.whole(m, 'sweep'))
     return Solid(*_names.tag(m, 'sweep', _names.sweep_ends(p, t)))
 
 def text(t, size=10, font="Helvetica", fn=8):
-    polys = svg2polygons(text2svg(t, size=size, font=font), fn=fn)
+    polys = svg2outlines(text2svg(t, size=size, font=font), fn=fn)
     return polygons(polys).mirror(y=1)
 
 def threads(d=8, h=8, pitch=1, depth_ratio=0.6, trap_scale=1, starts=1, fn=0, pitch_fn=8, lefty=False):
@@ -1017,6 +1033,31 @@ def save_3mf(filename, parts):
         return buf.getvalue()
     with open(filename, 'wb') as f:
         f.write(buf.getvalue())
+
+def load_step(filename):
+    """All that is in a STEP file, as one Solid. Its faces are named step.face1, step.face2 and 
+    so on. See load_step_parts() for its parts one by one"""
+    out, n = [], 1
+    for _, shapes, _ in _read_step(filename):
+        out.append(_step_solid(shapes, n))
+        n += len(out[-1][1])
+    return out[0][0] if len(out) == 1 else union(*(s for s, _ in out))
+
+def load_step_parts(filename):
+    """The parts in a STEP file, each where it stands, as a list of (name, Solid, color). It can go 
+    right back into save_step() or save_3mf()"""
+    return [(name, _step_solid(shapes)[0], color) for name, shapes, color in _read_step(filename)]
+
+def _read_step(filename):
+    try: from .engines import opencascade
+    except ModuleNotFoundError as e: raise ImportError('STEP files need opencascade: pip install badcad[opencascade]') from e
+    return opencascade.read_step(filename)
+
+def _step_solid(shapes, first=1):
+    from .engines import opencascade
+    body = opencascade.numbered(shapes, first)
+    solid = Solid(*_names.tag(body, 'step', None))
+    return solid if _engines.engine() == 'opencascade' else solid.meshed(), body.labels
 
 def save_step(filename, parts):
     """Write solids of the opencascade engine to a STEP file, with exact surfaces, 

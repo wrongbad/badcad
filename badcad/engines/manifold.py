@@ -3,18 +3,22 @@ import manifold3d
 import numpy as np
 from manifold3d import Manifold, CrossSection, FillRule, get_circular_segments
 from ..loft import ring, stitch
-from ..path import Arc
+from ..path import Arc, Curve
 
 NAME = 'manifold'
 
 # Curves to flats
 
-def flats(outline):
-    """The points of an outline, where each Arc becomes a row of points"""
+def flats(outline, segments=get_circular_segments):
+    """The points of an outline, where each Arc and Curve becomes a row of points"""
     out = []
-    for p in outline:
-        out += p.points(get_circular_segments(p.r)) if isinstance(p, Arc) else [p]
-    return out
+    for item in outline:
+        row = item.points(segments(item.r)) if isinstance(item, Arc) else item.points(segments) if isinstance(item, Curve) else [item]
+        # A curve begins where the last thing ended
+        out += row[1:] if out and len(row) > 1 and np.allclose(out[-1], row[0], rtol=0, atol=1e-12) else row
+    return out[:-1] if len(out) > 1 and np.allclose(out[0], out[-1], rtol=0, atol=1e-12) else out
+
+def path_points(path): return path.points(get_circular_segments)
 
 def _round(r, fn, outer):
     """The flats, the size and the turn of a round thing. With outer, its flats touch the circle from outside"""
@@ -29,6 +33,9 @@ def empty_shape(): return CrossSection()
 def circle(r, fn=0, outer=False):
     fn, s, a = _round(r, fn, outer)
     return CrossSection.circle(r*s, fn).rotate(a)
+
+def ellipse(x, y, fn=0):
+    return circle(max(x, y) / 2, fn).scale((x / max(x, y), y / max(x, y)))
 
 def square(x, y, center=False): return CrossSection.square((x, y), center=center)
 

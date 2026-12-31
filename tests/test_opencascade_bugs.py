@@ -88,7 +88,7 @@ BRepAlgoAPI_Common(a, b)
 
 @bug('a disc with a round hole has no inward offset, with any kind of join')
 def test_offset_of_a_ring():
-    # From radii 5 and 3 to 4.5 and 3.5. badcad offsets each outline by itself, which works
+    # From radii 5 and 3 to 4.5 and 3.5. badcad has an offset of its own
     def circle(r): return BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), r)).Edge()).Wire()
     ring = BRepBuilderAPI_MakeFace(circle(5.0))
     ring.Add(TopoDS.Wire_s(circle(3.0).Reversed()))

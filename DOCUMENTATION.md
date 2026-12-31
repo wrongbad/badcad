@@ -126,25 +126,11 @@ distances are exact. Triangles are only made for `stl()`, `threemf()`, `png()` a
 `part.meshed()`. That gives the same solid on the `manifold` engine, with its names, for fast checks.
 
 What has no exact form raises an `EngineError`: `warp`, `smooth`, `refine`, `level_set`, `threads`, Minkowski sums,
-`project`, a twist, and `hull` of round solids (but two places of one round solid work, as for a slot). Curves that come
-from points, as in `text`, `dxf` and `PolyPath`, are still short lines.
+`project`, a twist, and `hull` of round solids (but two places of one round solid work, as for a slot).
 
 **Watch out:** OpenCascade 7.9 can give a wrong solid, with no error, where two round faces overlap and their axes are
 off parallel by about 0.00001 to 0.05 degrees. badcad gives a `NearlyParallel` warning there. To be sure of a part,
 build it on both engines and compare the volumes.
-
-### `arc(p, q, r=None, ccw=True, fn=0, through=None, n=0)`
-
-A curve between two points of a `polygon`: the shorter arc with radius `r`, or the one `through` a third point. In
-`opencascade` it stays an arc. For `manifold`, `fn` is the number of flats in a full circle, or `n` the number of points.
-
-```python
-polygon([(0, 0), (20, 0), arc((20, 10), (10, 20), 10), (0, 20)])
-```
-
-### `save_step(filename, parts)`
-
-Writes `opencascade` solids to one STEP file. `parts` is a list as for `save_3mf()`, so it can have names and colors.
 
 ## Circle resolution
 
@@ -228,13 +214,56 @@ Returns a `Shape` from one contour. `points` is a list or an array of (x, y) poi
 
 A different value raises `ValueError`.
 
+A contour can also have curves in it, from `arc()`, `bezier()` and `spline()`. The contour runs in a straight line from
+the point before a curve to its start, if they are apart. In the `opencascade` engine they stay exact curves, and each
+one makes one face. The `manifold` engine makes flats of them, as many as the [circle resolution](#circle-resolution)
+gives for their bends.
+
+```python
+wing = polygon([(0, 0), bezier([(0, 0), (10, -5), (20, 0)]), spline([(20, 0), (22, 6), (18, 12)]), (0, 10)])
+```
+
+### `polygons(outlines, fill_rule='even_odd')`
+
+Returns one `Shape` from a list of contours, each like the one for `polygon()`. With the default rule, a contour inside
+another is a hole.
+
+### `arc(p, q, r=None, ccw=True, fn=0, through=None, n=0)`
+
+An arc from `p` to `q`: the shorter one with radius `r`, or the one `through` a third point. For `manifold`, `fn` is the
+number of flats in a full circle, or `n` the number of points.
+
+```python
+polygon([(0, 0), (20, 0), arc((20, 10), (10, 20), 10), (0, 20)])
+```
+
+### `bezier(points, n=0)`
+
+A Bézier curve with these control points, of any number. It starts at the first and ends at the last. For `manifold`, `n`
+is the number of points on it.
+
+### `spline(points, closed=False, start=None, end=None, n=0)`
+
+A smooth curve through all the points. `start` and `end` are directions to leave and to arrive in. `closed=True` runs on
+to the first point again, just as smoothly.
+
+```python
+blade = polygon([spline([(0, 0), (10, 3), (20, 0), (10, -2)], closed=True)])
+```
+
+`bezier()` and `spline()` also take points in space, as a path for [`sweep()`](#sweepshape-path-twist0-closedfalse-x_axisnone).
+
+### `ellipse(x=2, y=1, fn=0)`
+
+Returns an ellipse that is `x` wide and `y` high, with its center at the origin.
+
 ### `text(t, size=10, font="Helvetica", fn=8)`
 
 Returns the string `t` as a `Shape`. It needs the `pycairo` and `svgelements` packages.
 
 - `size` is the font size, in model units.
 - `font` is the name of a font on the computer.
-- `fn` is the number of segments for each curve of a letter.
+- `fn` is the number of segments for each curve of a letter. In the `opencascade` engine they stay exact curves.
 
 The text reads left to right along +x. It is below the x axis, with a margin of about 0.2 × `size` from the origin. Use `align()` to put it where you need it.
 
@@ -278,6 +307,8 @@ The function returns a list of point paths to add, or `None` to skip the entity.
 panel = dxf('panel.dxf')
 panel = dxf('drawing.dxf', on_unknown=lambda kind, codes: None)   # skip TEXT, DIMENSION, ...
 ```
+
+In the `opencascade` engine arcs and splines stay exact, and `fn` and `spline_tol` do nothing.
 
 badcad does not read blocks (`INSERT`), `ELLIPSE`, or the unit settings of the file.
 
@@ -573,6 +604,9 @@ p_big = plus.offset(+0.4, 'round')
 p_lil = plus.offset(-0.4, 'round')
 ```
 
+In the `opencascade` engine, lines and arcs stay exact. Other curves, as in `text()`, become rows of arcs within 0.0001 mm
+of the curve, so their sides are many faces after an offset.
+
 #### `simplify(eps)`
 
 Removes vertices that are less than `eps` from the line between their neighbors.
@@ -840,18 +874,26 @@ duct = loft([square(24, 24, center=True), circle(d=14)], [0, 20], match='shortes
 
 ### `sweep(shape, path, twist=0, closed=False, x_axis=None)`
 
-Moves `shape` along `path`, an N×3 array of points. The (0, 0) of the shape is on the path. The shape can have holes.
+Moves `shape` along `path`. The path is an N×3 array of points, or a curve: a `helix()`, or a `spline()` or `bezier()` of points in space. The (0, 0) of the shape is on the path. The shape can have holes.
 
 - `twist` adds a turn of that number of degrees from the start to the end.
 - `closed=True` joins the last point to the first.
 - `x_axis` is the direction of the shape's +x at the start. The default is world z, or world x if the path starts along z.
 
-Use many points on a curve. Keep the bend radius larger than the shape, or the sides cut through each other.
+Keep the bend radius larger than the shape, or the sides cut through each other.
 
 ```python
-t = np.linspace(0, 8 * np.pi, 200)
-spring = sweep(circle(d=2.5), np.stack([8 * np.cos(t), 8 * np.sin(t), t], axis=1))
+spring = sweep(circle(d=2.5), helix(r=8, pitch=6, turns=4))
+tube = sweep(circle(d=4) - circle(d=3), spline([(0, 0, 0), (0, 0, 20), (20, 0, 30)], start=(0, 0, 1)))
 ```
+
+In the `opencascade` engine, a curve as the path gives smooth sides. A path of points gives flat pieces between them on
+both engines, so there it needs many. `twist` needs a path of points in `opencascade`, and `closed` works
+only in `manifold`, also with a path of points.
+
+### `helix(d=1, pitch=1, turns=1, r=None, lefty=False)`
+
+A path that climbs around the z axis from (r, 0, 0). `pitch` is the height of one turn.
 
 ## Threads
 
@@ -897,6 +939,10 @@ ball = level_set(lambda x, y, z: 5 - (x*x + y*y + z*z) ** .5, (-6, -6, -6, 6, 6,
 | Function or method | Use |
 |---|---|
 | `load_stl(filename=None, data=None)` | loads a binary STL file, or its `bytes` in `data`, as a `Solid` |
+| `load_step(filename)` | loads all of a STEP file as one `Solid`. Refer to [STEP files](#step-files). |
+| `load_step_parts(filename)` | loads the parts of a STEP file, as a list of `(name, Solid, color)` |
+| `Solid.step(filename)` | writes a STEP file with exact surfaces |
+| `save_step(filename, parts)` | writes a STEP file with many parts. `parts` is a list as for `save_3mf()`. |
 | `Solid.stl(filename=None)` | writes a binary STL file. Refer to [Export](#export). |
 | `Solid.threemf(filename=None, ...)` | writes a 3MF file with one object. Refer to [Export](#export). |
 | `save_3mf(filename, parts)` | writes a 3MF file with one object for each part. `parts` is a list of `Solid`, `(name, Solid)`, or `(name, Solid, color)`. With `None` as `filename`, it returns `bytes`. |
@@ -908,6 +954,27 @@ ball = level_set(lambda x, y, z: 5 - (x*x + y*y + z*z) ** .5, (-6, -6, -6, 6, 6,
 `load_stl()` reads only binary STL. The mesh must have no holes. A file with no triangles (an empty export is 84 bytes) raises `ValueError`.
 
 `shape2svg()` makes a black shape on a white rectangle, with the SVG view box set to the bounds of the shape. badcad adds `unit` to the width and the height, for example `'mm'`.
+
+### STEP files
+
+These need the `opencascade` extra: `pip install badcad[opencascade]`.
+
+```python
+for name, part, color in load_step_parts('motor.step'):
+    print(name, part.faces.surfaces)        # each face, with its number, kind and size
+
+motor = load_step('motor.step')
+bracket = cube(60, 60, 5, center=True) - motor
+```
+
+- Every part is moved to its place in the assembly, in mm.
+- The faces have numbers for names: `step.face1`, `step.face2` and so on. They work like any other
+  [face names](#face-names), so `part.chamfer(part.faces.step.face7 & part.faces.step, 0.5)` breaks the edges of one face.
+- With the `manifold` engine you get meshes, with the same names.
+- Parts that are only surfaces, with no solid, are left out, with a warning.
+- `load_step()` joins parts that touch. `load_step_parts()` keeps them apart.
+
+Only solids of the `opencascade` engine can be written to a STEP file. Others raise an `EngineError`.
 
 ## badcad.contrib
 
@@ -985,6 +1052,8 @@ Builds polygons from lines and Bézier curves.
 | `bez(pts, fn=0)` | adds a Bézier curve from the current point through the control points in `pts`. The last point in `pts` is the end point. |
 | `close()` | ends the current polygon and adds it to `.polys` |
 
+A polygon in `.polys` is a list of points and curves, for `polygon()`.
+
 `move()`, `line()`, and `bez()` return the path, so you can chain them.
 
 ```python
@@ -1048,5 +1117,7 @@ Engraver(move_speed=200, cut_speed=25).engrave_shape(txt).gcode('hello.gcode')
 - `fillet()` and `chamfer()` on a strongly crumpled mesh can raise `FilletError` or leave a tiny tunnel. A large, uneven mesh can take seconds to tens of seconds.
 - Opposite fillets that touch exactly (`r` is half the thickness) can leave tunnels that are too small to see.
 - `dxf()` does not read blocks, `ELLIPSE` entities, fit-point splines, or the units of the file.
+- `hull2d()` takes lines and arcs in the `opencascade` engine, but no other curves.
+- A large `offset()` of `text()` in the `opencascade` engine can, rarely, make a shape that fails with an `EngineError` when it is exported as a mesh.
 - `Solid.set_properties()` does not work. It always raises `ValueError`.
 - `smoothing_threshold` in `display()` does not work correctly. Keep the default, -1.

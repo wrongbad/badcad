@@ -2,6 +2,11 @@ from io import BytesIO
 from badcad.path import PolyPath
 
 def svg2polygons(svg, fn=8, autoclose=True):
+    from .engines.manifold import flats
+    return [flats(p) for p in svg2outlines(svg, fn, autoclose)]
+
+def svg2outlines(svg, fn=8, autoclose=True):
+    """As svg2polygons, but curves stay curves, for polygons()"""
     import svgelements
     # this lib handles transforms and `use` tags
     svg = svgelements.SVG.parse(BytesIO(svg))
@@ -13,13 +18,13 @@ def svg2polygons(svg, fn=8, autoclose=True):
             for s in e.segments():
                 if isinstance(s, svgelements.Move):
                     p.close()
-                    p.move(s.end)
+                    p.move(tuple(s.end))
                 elif isinstance(s, svgelements.Line):
-                    p.line(s.end)
+                    p.line(tuple(s.end))
                 elif isinstance(s, svgelements.QuadraticBezier):
-                    p.bez([s.control1, s.end])
+                    p.bez([tuple(s.control1), tuple(s.end)])
                 elif isinstance(s, svgelements.CubicBezier):
-                    p.bez([s.control1, s.control2, s.end])
+                    p.bez([tuple(s.control1), tuple(s.control2), tuple(s.end)])
                 elif isinstance(s, svgelements.Close):
                     p.close()
                 else:
