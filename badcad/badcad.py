@@ -96,11 +96,15 @@ class Solid:
         """
         return query._paths(self)
 
-    def fillet(self, query, r, sharp=40, uneven=None, fn=0):
+    def fillet(self, query, r=None, sharp=40, uneven=None, fn=0):
         """
         Rounds the edges that a query finds, with radius r. Inside edges are 
         filled and outside edges cut. The new faces are named fillet.side
 
+        query:  edges, such as a.faces.top & b.faces.side. Faces stand for the 
+                edges round them. Edges can have a size of their own, as in 
+                x.faces.sharp() @ 2 | x.faces.top @ 3
+        r:      for all edges that have no size of their own
         sharp:  bends of more than this many degrees are edges, where a face 
                 or a run of edges ends. The rest are round faces made of flats
         uneven: within one face, folds that are no deeper than this are not 
@@ -111,12 +115,13 @@ class Solid:
         """
         return _engines.of(self.manifold).fillet(self, query, r, sharp, uneven, fn)
 
-    def chamfer(self, query, r, sharp=40, uneven=None, fn=0):
+    def chamfer(self, query, r=None, sharp=40, uneven=None, fn=0):
         """
-        As fillet, but with a flat in place of the arc. The flat goes between 
-        the two places where a ball of radius r touches the faces. So how far 
-        it cuts back depends on the angle of the edge: r at 90 degrees, 1.73 r 
-        at 60 and 0.58 r at 120. That is r / tan(angle/2)
+        As fillet, but with a flat in place of the arc. It cuts back by r on 
+        both faces, measured from the edge.
+
+        The two sides can differ: x.faces.top @ 5 & x.faces.front @ 2 cuts back
+        by 5 on the top and by 2 on the front
 
         Where three edges meet there is a small triangle. The new faces are 
         named chamfer.side

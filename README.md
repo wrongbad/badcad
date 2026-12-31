@@ -140,6 +140,7 @@ outline  = bracket.faces.top & bracket.faces.side         # all round the top
 | | |
 |---|---|
 | `faces & faces` | the edges where they touch |
+| `edges & faces` | those that are also round these faces |
 | `faces \| faces`, `edges \| edges` | both |
 | `faces.sharp(40)` | the edges within them that bend by more than 40° |
 | `.near(x, y, z)` | only the nearest piece, of faces or edges |
@@ -158,7 +159,8 @@ part
 
 ![rounded foot and rim](img/fillets.png)
 
-edges that share a corner go into one call
+faces stand for the edges round them, so `part.fillet(boss.faces.top, 2)` does the same as `rim`. edges that share a corner go
+into one call
 
 ```py
 box   = cube(40, 30, 20)
@@ -184,7 +186,8 @@ more shapes in [docs/fillets.md](docs/fillets.md)
 
 # chamfers
 
-`chamfer` takes the same edges, and makes a flat in place of the arc
+`chamfer` takes the same edges, and makes a flat in place of the arc. it cuts back by the same distance on both faces, whatever
+their angle
 
 ```py
 plate = cube(40, 30, 10, center=True)
@@ -197,24 +200,31 @@ part
 
 ![countersunk hole and a chamfered plate](img/chamfers.png)
 
-the flat goes between the two places where the ball would touch, so it cuts back by `r / tan(angle/2)`
+with `@`, each side can have its own size. `f.top @ 5` is 5 across the top, measured from its edges
 
 ```py
-from math import cos, radians, sin
+caps  = f.top | f.bottom
+walls = f.left | f.right | f.front | f.back
 
-def wedge(angle, r=4):
-    x, y = 20 * sin(radians(angle/2)), 20 * cos(radians(angle/2))
-    w = polygon([(0, 0), (x, y), (-x, y)]).extrude(8)
-    return w.chamfer(w.faces.side.sharp().near(0, 0, 4), r)
-
-wedge(60)
+ramp  = box.chamfer(f.top @ 12 & f.front @ 5)             # one edge: 12 across the top, 5 down the front
+bevel = box.chamfer(caps @ 6 & walls @ 2)                 # where they meet: 6 across the caps, 2 on the walls
+mixed = box.chamfer(f.sharp() @ 2 | f.top @ 6)            # 2 on all edges, but 6 across the top
 ```
 
-![the same r at 60, 90 and 120 degrees](img/angles.png)
+![one ramp, wide bevels, and one wide side](img/sizes.png)
 
-| angle of the edge | 60° | 90° | 120° | 135° |
-|---|---|---|---|---|
-| cuts back | 1.73 r | r | 0.58 r | 0.41 r |
+| | |
+|---|---|
+| `faces @ 5` | the edges round them, with 5 on the side of these faces |
+| `edges @ 5` | 5 on both sides |
+| `a & b` | only the edges in both |
+| `a \| b` | the edges in either |
+| `chamfer(query, 3)` | 3 for all sides that have no size |
+
+if `a` and `b` both have a size for the same side, `b` counts. a side without one takes that of the other side. sums need
+brackets, `f.top @ (r/2)`, and without them you get an error
+
+`fillet` takes the same queries, but a round edge with two sizes would be elliptic, and that is not implemented
 
 # two engines
 

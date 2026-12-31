@@ -732,10 +732,13 @@ A choice from one solid has `.names` (a list of full names) and `.triangles` (an
 
 | Query | Result |
 |---|---|
-| `a & b` | the edges where the faces `a` touch the faces `b` |
+| `a & b` | for two choices of faces: the edges where `a` touches `b`. If one or both are edges: only the edges in both. |
 | `a.sharp(angle=40)` | the edges within the faces `a` that bend by more than `angle` degrees. `x.faces.sharp()` gives all edges of a box. |
-| `a \| b` | the edges of both |
+| `a \| b` | the edges in either |
+| `a @ size` | the same edges, with a [size](#sizes) for `fillet()` and `chamfer()` |
 | `a.near(x, y, z)` | only the path that is nearest to the point |
+
+Faces can take the place of edges, and then they stand for the edges round them. `part.edges(boss.faces.top)` gives the rim of `boss`. Edges that bend by less than 40 degrees do not count, such as the seam between a face and a fillet. But `a & b` finds those too.
 
 A query has no edges until you ask a solid.
 
@@ -798,12 +801,12 @@ badcad.names.NameConflict: the name 'knob' is on two copies in different places.
 
 Pictures of many cases are in [docs/fillets.md](docs/fillets.md).
 
-### `Solid.fillet(query, r, sharp=40, uneven=None, fn=0)`
+### `Solid.fillet(query, r=None, sharp=40, uneven=None, fn=0)`
 
-Rolls a ball of radius `r` along the edges that `query` finds. Inside edges are filled, and outside edges are cut. The faces beside an edge can be flat, round, or free-form. The new faces are `fillet.side`.
+Rolls a ball of radius `r` along the edges that `query` finds. Edges with a [size](#sizes) of their own do not need `r`. Inside edges are filled, and outside edges are cut. The faces beside an edge can be flat, round, or free-form. The new faces are `fillet.side`.
 
 - `sharp`: bends of more than `sharp` degrees are edges, where a face or a run of edges ends. Smaller bends are a round face that is made of flats. For a real octagon, use less than 45.
-- `uneven`: folds within a face that are not deeper than this are only an uneven face. The default is `r/10`.
+- `uneven`: folds within a face that are not deeper than this are only an uneven face. The default is a tenth of the smallest size.
 - `fn` is the number of segments for a full circle.
 
 ```pycon
@@ -817,13 +820,47 @@ Solid(x 0..40, y 0..30, z 0..20, volume 23336.9, 3980 triangles)
 
 Give all edges that meet at a corner in one call, for example `part.fillet(a | b | c, 2)`. Then the corner is round too.
 
-### `Solid.chamfer(query, r, sharp=40, uneven=None, fn=0)`
+### `Solid.chamfer(query, r=None, sharp=40, uneven=None, fn=0)`
 
-The same as `fillet()`, but with a flat in place of the arc. The new faces are `chamfer.side`. The flat goes between the two places where the ball touches the faces. Thus the size of the cut depends on the angle of the edge. It is `r / tan(angle/2)`:
+The same as `fillet()`, but with a flat in place of the arc. The new faces are `chamfer.side`. It cuts back by `r` on both faces, measured from the edge, for all angles of the edge.
 
-| Angle of the edge | 60° | 90° | 120° | 135° |
-|---|---|---|---|---|
-| Cuts back | 1.73 r | r | 0.58 r | 0.41 r |
+### Sizes
+
+`query @ size` gives a size to edges. A size on faces is only for their own side of each edge. `x.faces.top @ 5` is 5 across the top. A size on edges is for both sides.
+
+```pycon
+>>> f = box.faces
+>>> box.chamfer(f.top @ 5 & f.front @ 2)
+Solid(x 0..40, y 0..30, z 0..20, volume 23800, 16 triangles)
+>>> caps, walls = f.top | f.bottom, f.left | f.right | f.front | f.back
+>>> box.chamfer(f.sharp() @ 2 | caps @ 5)
+Solid(x 0..40, y 0..30, z 0..20, volume 22594.7, 44 triangles)
+```
+
+| Query | Edges | Sizes |
+|---|---|---|
+| `f.top @ 5` | round the top | 5 on both sides, because the other sides have no size |
+| `f.top @ 5 & f.front @ 2` | the one between them | 5 across the top, 2 down the front |
+| `caps @ 5 & walls @ 2` | the 8 where they meet | 5 on the caps, 2 on the walls |
+| `f.sharp() @ 2 \| caps @ 5` | all 12 | 5 on the caps, 2 on all other sides |
+| `f.sharp() @ 5 \| (caps & walls) @ 2` | all 12 | 5 on the vertical edges, 2 on both sides of the others |
+| `f.sharp() @ 5 \| caps & walls @ 2` | all 12 | the same, but 5 on the caps |
+
+- If `a` and `b` in `a | b` or `a & b` both have a size for one side, that of `b` counts.
+- A side without a size gets `r`. Without `r`, it gets the size of the other side.
+- Brackets are important. `(a & b) @ 2` is for both sides, and `a & b @ 2` only for those of `b`.
+- Python does `@` before `/` and `+`. Write `f.top @ (r/2)`. Without the brackets there is a `TypeError`, and never a wrong size.
+
+These raise a `NotImplementedError`:
+
+| | `manifold` | `opencascade` |
+|---|---|---|
+| a fillet with two sizes on one edge, which is elliptic | no | no |
+| a size that changes along a smooth run of edges | no | no |
+| fillets of different radii in one call | no. Use one call for each. | yes |
+| chamfers of different sizes that meet at a corner where the walls turn away from each other | no | yes |
+
+Where the three edges of a corner have different sizes, the corner itself can look a little different in the two engines.
 
 ### Errors
 
@@ -831,8 +868,9 @@ The same as `fillet()`, but with a flat in place of the arc. The new faces are `
 |---|---|
 | `FilletError` (a `ValueError`) | there is no such fillet or chamfer |
 | `NameNotFound` | the query finds no edges |
-| `TypeError` | the query is for faces. Use `a & b` or `a.sharp()`. |
-| `ValueError` | `r` is not more than 0 |
+| `TypeError` | this is no query, or a sum with a size has no brackets: `x @ (r/2)` |
+| `ValueError` | a size is not more than 0, or an edge has none |
+| `NotImplementedError` | badcad cannot make this yet. See [Sizes](#sizes). |
 
 A radius that is too large for the part is not always an error. It can cut through the part, the same as a boolean operation. Compare `volume()` and `bounding_box()` before and after.
 

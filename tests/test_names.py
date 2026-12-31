@@ -249,6 +249,38 @@ def test_equal_names_of_two_solids_can_meet():
     assert [e.closed for e in s.edges(s.faces.side & s.faces.side)] == [True, True]
     assert len(s.edges(a.faces.side & b.faces.side)) == 2
 
+def test_edges_of_faces():
+    """Faces stand for the edges round them, but not for those that hardly bend"""
+    b = cube(20, 10, 4)
+    f = b.faces
+    length = lambda solid, query: sum(e.length() for e in solid.edges(query))
+    assert np.isclose(length(b, f.top), 60) and np.isclose(length(b, f.top | f.front), 88)
+    assert np.isclose(length(b, f.top & f.sharp()), 60) and np.isclose(length(b, f.sharp() & (f.top & f.front)), 20)
+    assert np.isclose(length(b, f.top & f.front | f.left), 48)
+    assert repr(f.top @ 5 & f.front @ 2.5) == '<query (faces.top @ 5 & faces.front @ 2.5)>'
+    raises(NameNotFound, lambda: b.edges(f.sharp() & f.top & f.bottom), 'no edge is in both')
+    round_ = b.fillet(f.top & f.front, 1)
+    assert np.isclose(length(round_, f.top), 38, atol=.1)               # the seam with the fillet is no edge
+    assert len(round_.edges(f.top & round_.faces.fillet)) == 1          # unless one asks for it
+    assert len(round_.edges(f.top @ 1 & round_.faces.fillet @ 1)) == 1
+
+def test_sums_with_sizes_need_brackets():
+    """@ comes before / and + in python. That must never give a wrong size without a word"""
+    from fractions import Fraction
+    f = cube(4, 3, 2).faces
+    r = 2
+    for q in (f.top, f.top & f.front, f.sharp()):
+        for size in (5, 2.5, np.float64(5), np.int64(5), Fraction(5, 2)):
+            for other in (2, 2.5, np.float64(2), np.int64(2), np.array([1., 2.]), Fraction(1, 2)):
+                for sum_ in ('q @ size + other', 'q @ size - other', 'q @ size * other', 'q @ size / other', 
+                        'q @ size // other', 'q @ size % other', 'q @ size << other', 'q @ size >> other'):
+                    raises(TypeError, lambda: eval(sum_, None, dict(q=q, size=size, other=other)), 'in brackets')
+                raises(TypeError, lambda: q @ size @ other)
+        assert (q @ (r/2))._size == 1 and (q @ r**2)._size == 4
+        raises(ValueError, lambda: q @ -r, 'over 0')
+        raises(TypeError, lambda: r @ q)
+        raises(TypeError, lambda: (q @ 1 | f.top) @ 2, 'already has a size')
+
 def test_sharp():
     for fn in (12, 24, 100): # the round hole has no sharp edges in its side
         b = (square(20, 10) - circle(d=4, fn=fn).move(10, 5)).extrude(5)
