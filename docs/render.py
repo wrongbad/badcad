@@ -42,7 +42,7 @@ VIEWS = {
     'corners':  (1000, 380, [('soft', {}), ('three', {})]),
     'pipes':    (640, 460, [('_', dict(turn=28, tilt=22))]),
     'chamfers': (640, 420, [('_', {})]),
-    'angles':   (1000, 230, [(f'wedge({a})', dict(turn=-14, tilt=38, span=39)) for a in (60, 90, 120)]),
+    'sizes':    (1000, 260, [('ramp', {}), ('bevel', {}), ('mixed', {})]),
 }
 
 # The tiles in docs/fillets.md
@@ -57,6 +57,7 @@ TILES = {
     'bean': {}, 'beanhole': dict(tilt=45), 'lean': {}, 'drop': dict(turn=40, tilt=35), 'snake': dict(tilt=40), 
     'crumpled': dict(turn=30, tilt=20, at=(7, 0, 0), span=42, crease=80),
     'sharp30': dict(tilt=35), 'sharp50': dict(tilt=35), 'chamferbox': {}, 'chamferpyramid': dict(tilt=35),
+    'uneven': {}, 'skirt': dict(tilt=22), 'widetop': {},
 }
 
 

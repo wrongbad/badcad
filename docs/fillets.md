@@ -132,6 +132,13 @@ post = cylinder(d=20, h=16, fn=8)
 | ![box](../img/fillets/chamferbox.png) | ![pipes](../img/fillets/chamferpipes.png) | ![pyramid](../img/fillets/chamferpyramid.png) |
 | `box.chamfer(f.sharp(), 4)` | `(pipe + b20).chamfer(pipe.faces & b20.faces, 4)` | `pyramid.chamfer(pyramid.faces.sharp(), 2)` |
 
+with `@`, each side of an edge can have its own size
+
+| one edge | foot of a post | all edges, but more on the top |
+|---|---|---|
+| ![two sizes](../img/fillets/uneven.png) | ![skirt](../img/fillets/skirt.png) | ![wide top](../img/fillets/widetop.png) |
+| `box.chamfer(f.top @ 12 & f.front @ 5)` | `stand.chamfer(foot @ 4 & stand.faces.cube.top @ 8)` | `box.chamfer(f.sharp() @ 2 \| f.top @ 6)` |
+
 ## limits
 
 - strongly crumpled meshes can raise `FilletError`, or keep a tiny tunnel

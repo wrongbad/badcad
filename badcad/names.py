@@ -15,6 +15,7 @@ one face is a whole cylinder and one edge a whole circle.
 """
 from functools import cached_property
 from itertools import count
+from numbers import Real
 import numpy as np
 from manifold3d import Manifold, Mesh64
 from . import engines as _engines
@@ -554,6 +555,9 @@ def _nearest_patch(s, mask, point):
     return out
 
 
+SHARP = 40      # degrees. Faces that bend less than this into each other look like one, unless something else is asked for
+
+
 class Faces:
     """
     A choice of faces. It is a query, which remembers what it was picked from 
@@ -562,6 +566,7 @@ class Faces:
 
     a | b           the faces of both
     a & b           the edges where faces of a meet faces of b
+    a @ 5           the edges round these faces, with a size of 5 on them. See Edges
     a.sharp(30)     the edges within these faces that bend by more than 30 degrees
     a.near(x,y,z)   the one connected piece that is nearest to a point
 
@@ -572,15 +577,20 @@ class Faces:
     a.surfaces      what each one is, such as a cylinder and its radius, in an exact solid
     """
     def __or__(self, other):
+        if isinstance(other, Edges): return _Either(self, other)
         return _BothFaces(self, other) if isinstance(other, Faces) else NotImplemented
 
     def __and__(self, other):
+        if isinstance(other, Edges): return _Common(self, other)
         return _Touching(self, other) if isinstance(other, Faces) else NotImplemented
+
+    def __matmul__(self, size):
+        return _Sized(self, size)
 
     def near(self, x=0, y=0, z=0):
         return _NearFace(self, (x, y, z))
 
-    def sharp(self, angle=40):
+    def sharp(self, angle=SHARP):
         return _Sharp(self, angle)
 
     def _look(self):
@@ -590,6 +600,20 @@ class Faces:
                 'Use part.faces(query), with the solid to look in')
         s = surfaces(solid.manifold, solid.names)
         return s, self._mask(s, solid)
+
+    _sized = False
+
+    def _choice(self, s, solid):
+        """The edges that end these faces"""
+        mask = self._mask(s, solid)
+        _, _, _, left, right, ok = s.half_edges
+        edges = ok & (s.surface[left] != s.surface[right]) & (mask[left] | mask[right])
+        return edges, np.full(len(ok), np.nan), edges & (s.bends >= np.cos(np.radians(SHARP + 1e-3)))
+
+    def _paths(self, solid):
+        s = surfaces(solid.manifold, solid.names)
+        edges, _ = _edges(self, s, solid)
+        return s.edge_paths(_once(s, edges & self._mask(s, solid)[s.half_edges[3]]))
 
     @property
     def names(self):
@@ -734,11 +758,38 @@ class Edges:
     A choice of edges. It is only a query, and a solid has the edges that 
     answer it: `part.edges(query)`
 
-    a | b           the edges of both
+    a | b           the edges in either
+    a & b           the edges in both
     a.near(x,y,z)   only the one path that is nearest to a point
+    a @ 5           the same edges, with a size for fillet() and chamfer()
+
+    Faces can take part too, and then stand for the edges round them. A size on 
+    faces is for their own side of each edge, and one on edges is for both sides:
+    x.faces.top @ 5 & x.faces.front @ 2 is one edge, with 5 on the top and 2 on 
+    the front. Where a and b both have a size for one side, that of b counts.
     """
+    _sized = False      # whether there is a size anywhere in it
+
     def __or__(self, other):
-        return _BothEdges(self, other) if isinstance(other, Edges) else NotImplemented
+        if not isinstance(other, (Edges, Faces)): return NotImplemented
+        plain = isinstance(other, Edges) and not (self._sized or other._sized)
+        return _BothEdges(self, other) if plain else _Either(self, other)
+
+    def __and__(self, other):
+        return _Common(self, other) if isinstance(other, (Edges, Faces)) else NotImplemented
+
+    def __matmul__(self, size):
+        return _Sized(self, size)
+
+    def _choice(self, s, solid):
+        """
+        Three arrays with a place for each half edge, which speaks for the side of its edge on its left: whether the edge
+        is in the choice, what size that side has or nan, and whether it is only here since it is round a face, but
+        hardly bends. Those are left out in the end, unless something else asks for them too
+        """
+        edges = self._mask(s, solid)
+        edges = edges | edges[s.half_edges[2]]
+        return edges, np.full(len(edges), np.nan), np.zeros(len(edges), bool)
 
     def near(self, x=0, y=0, z=0):
         return _NearEdge(self, (x, y, z))
@@ -814,6 +865,114 @@ class _NearEdge(Edges):
     def _mask(self, s, solid):
         ok = self._edges._mask(s, solid)
         return ok & s.on_path(min(s.edge_paths(ok), key=lambda e: e.distance(self._point)))
+
+    def _choice(self, s, solid):
+        edges, _, _ = super()._choice(s, solid)
+        return edges, np.where(edges, self._edges._choice(s, solid)[1], np.nan), np.zeros(len(edges), bool)
+
+
+class _Mixed(Edges):
+    """Two choices together, of which either may have sizes or be of faces"""
+    def __init__(self, a, b):
+        self._a, self._b = a, b
+        self._sized = a._sized or b._sized
+
+    def _text(self):
+        return f'({self._a._text()} {self._sign} {self._b._text()})'
+
+    def _choice(self, s, solid):
+        (a, x, v), (b, y, w) = self._a._choice(s, solid), self._b._choice(s, solid)
+        edges, faint = self._join(a, b, v, w)
+        if not edges.any(): raise NameNotFound(f'no edge is in both {self._a._text()} and {self._b._text()}')
+        return edges, np.where(edges, np.where(np.isnan(y), x, y), np.nan), faint
+
+    def _mask(self, s, solid):
+        return _once(s, _edges(self, s, solid)[0])
+
+
+class _Either(_Mixed):
+    _sign = '|'
+
+    def _join(self, a, b, faint_a, faint_b):
+        return a | b, (a | b) & ~(a & ~faint_a) & ~(b & ~faint_b)
+
+
+class _Common(_Mixed):
+    _sign = '&'
+
+    def _join(self, a, b, faint_a, faint_b):
+        return a & b, np.zeros(len(a), bool)    # two choices agree on these, so they are no accident
+
+
+class _Sized(Edges):
+    _sized = True
+    __array_ufunc__ = None      # or numpy numbers would try to do the sums below themselves
+
+    def __init__(self, query, size):
+        if query._sized: raise TypeError(f'{query._text()} already has a size')
+        self._query, self._size = query, _positive(size, 'an edge')
+
+    def _text(self):
+        return f'{self._query._text()} @ {self._size:g}'
+
+    def _choice(self, s, solid):
+        edges, size, faint = self._query._choice(s, solid)
+        side = self._query._mask(s, solid)[s.half_edges[3]] if isinstance(self._query, Faces) else True
+        size[edges & side] = self._size
+        return edges, size, faint
+
+    def _mask(self, s, solid):
+        if isinstance(self._query, Edges): return self._query._mask(s, solid)
+        return _once(s, _edges(self, s, solid)[0])
+
+    def _no_sums(self, other):
+        """@ comes before / and + in python, so that x @ r/2 is (x @ r)/2"""
+        raise TypeError(f'put the size in brackets, such as {self._query._text()} @ (r/2)')
+
+    __add__ = __radd__ = __sub__ = __rsub__ = __mul__ = __rmul__ = __truediv__ = __rtruediv__ = _no_sums
+    __floordiv__ = __rfloordiv__ = __mod__ = __rmod__ = __lshift__ = __rshift__ = _no_sums
+
+
+def _positive(size, what):
+    if not isinstance(size, Real): raise TypeError(f'the size of {what} is one number, not {size!r}')
+    if not 0 < size < float('inf'): raise ValueError(f'{what} needs a size over 0, not {size}')
+    return float(size)
+
+def _once(s, edges):
+    """Only one of the two half edges of each edge"""
+    twin = s.half_edges[2]
+    return edges & ~(edges[twin] & (np.arange(len(edges)) > twin))
+
+def _edges(query, s, solid):
+    """Both half edges of all that a query finds, and the size that each has on its left"""
+    edges, size, faint = query._choice(s, solid)
+    edges = edges & ~faint
+    if not edges.any(): raise NameNotFound(f'no edge round {query._text()} bends by more than {SHARP} degrees')
+    return edges, size
+
+def edge_sizes(query, s, solid, r, kind):
+    """
+    What a fillet or chamfer needs to know of a query: which half edges it finds, and the size on the left of each. Sides 
+    without one get r, or without that, the size of the other side
+    """
+    if not isinstance(query, (Faces, Edges)):
+        raise TypeError(f'{kind} needs a query for edges, such as a.faces.top & b.faces.side, or a.faces.sharp(), not {query!r}')
+    if r is not None: r = _positive(r, f'a {kind}')
+    edges, size = _edges(query, s, solid)
+    other = size[s.half_edges[2]]
+    size = np.where(np.isnan(size), other if r is None else r, size)
+    if np.isnan(size[edges]).any():
+        raise ValueError(f'{query._text()} has edges without a size. Give r, or put a size on them, such as query @ 2')
+    if kind == 'fillet' and (size != size[s.half_edges[2]])[edges].any():
+        raise NotImplementedError('fillets with two different sizes on one edge, which are elliptic, are not implemented. '
+            'chamfer() can do it')
+    return edges, size
+
+def one_size(sizes, kind):
+    """Checks the (left, right) sizes of edges that run on smoothly from one to the next"""
+    if len(set(sizes)) > 1:
+        raise NotImplementedError(f'a {kind} with a size that changes along a smooth run of edges is not implemented. '
+            f'This one has {" and ".join("/".join(f"{x:g}" for x in s) for s in sorted(set(sizes))[:3])}')
 
 
 # These are no names for a solid, since x.faces.near is something else

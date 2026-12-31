@@ -95,6 +95,53 @@ def test_fillets():
     assert near(c.fillet(c.faces.sharp(30), 2).volume(), 6**3 + 6*36*2 + 3*pi*4*6 + 4/3*pi*8)
     assert near(1000 - c.chamfer(c.faces.top & c.faces.right, 2).volume(), 20)
     with pytest.raises(badcad.FilletError): c.fillet(c.faces.top & c.faces.right, 30)
+
+def test_sizes_on_edges():
+    """The same queries as on the manifold engine"""
+    box = cube(40, 30, 20)
+    def cut(solid, query, r=None): return solid.volume() - solid.chamfer(query, r).volume()
+    f = box.faces
+    caps, walls = f.top | f.bottom, f.left | f.right | f.front | f.back
+    for query in (f.top @ 5 & f.front @ 2, f.front @ 2 & f.top @ 5, (f.top & f.front) @ 2 & f.top @ 5):
+        new = box.chamfer(query)
+        assert near(24000 - new.volume(), 200) and not new.contains((20, 3, 19.5))
+    assert near(cut(box, f.sharp() @ 5 & (caps & walls) @ 2), 1616/3) and near(cut(box, caps @ 5 & walls @ 2), 3800/3)
+    assert near(cut(box, f.top, 3), cut(box, f.top @ 3)) and near(cut(box, f.top @ 3), 594)
+    assert near(cut(box, f.sharp() @ 3 | (f.top & f.front) @ 3), cut(box, f.sharp(), 3))
+    for angle in (45, 60, 120, 150):    # along the faces, whatever the angle is
+        t = np.radians(angle)
+        wedge = polygon([(0, 0), (40, 0), (40*np.cos(t), 40*np.sin(t))]).extrude(10)
+        assert near(cut(wedge, wedge.faces.side.sharp(20).near(0, 0, 5), 3), 45*np.sin(t))
+    # a smooth run of edges, of which the faces do not all go the same way round
+    plate = square(40, 30).offset(5, 'round').extrude(8)
+    top, side = plate.faces.top, plate.faces.side
+    inset = lambda d: 30*40 + 140*(5 - d) + pi*(5 - d)**2
+    x = np.linspace(0, 1, 2001)
+    want = np.trapezoid(inset(0) - inset(3*(1 - x)), x) if hasattr(np, 'trapezoid') else np.trapz(inset(0) - inset(3*(1 - x)), x)
+    assert cut(plate, top @ 3 & side @ 1) == pytest.approx(want, rel=1e-6)
+    assert near(cut(plate, side @ 1 & top @ 3), cut(plate, top @ 3 & side @ 1))
+    box.fillet((f.top & f.front) @ 3 | (f.bottom & f.back) @ 2)     # each edge has its own
+    with pytest.raises(NotImplementedError, match='elliptic'): box.fillet(f.top @ 3 & f.front @ 2)
+    a, b = cube(20, 20, 10), cube(20, 20, 10).move(20)
+    with pytest.raises(NotImplementedError, match='smooth run'):
+        (a + b).chamfer((a.faces.top & a.faces.front) @ 1 | (b.faces.top & b.faces.front) @ 2)
+
+def test_chamfer_round_a_leaning_post():
+    """Both engines agree. The flats meet at the corners, where a slit between them once made manifold lose whole corners"""
+    turn = np.arange(4)*np.pi/2 + .3
+    for lean in (0, 7, 15, 25):
+        for add in (True, False):
+            for sizes in ((2, 2), (1, 2)):
+                found = []
+                for engine in ('manifold', 'opencascade'):
+                    badcad.engine(engine)
+                    plate = cube(60, 60, 8, center=True)
+                    post = polygon(12*np.c_[np.cos(turn), np.sin(turn)]).extrude(40, center=True).rotate(y=lean)
+                    part = plate + post if add else plate - post
+                    found.append(part.chamfer(plate.faces.top @ sizes[0] & post.faces.side @ sizes[1]).volume() - part.volume())
+                assert found[0] == pytest.approx(found[1], rel=2e-3) and (found[0] > 0) == add
+
+def test_extruded_edges():
     rounded = extrude_edges(square(20, 10), 5, 1, bottom=False)
     assert rounded.faces.names == ['extrude.bottom', 'extrude.side', 'extrude.top']
 

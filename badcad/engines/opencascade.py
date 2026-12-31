@@ -611,31 +611,46 @@ def sweep_curve(shape, path, x):
 def fillet(part, query, r, sharp=40, uneven=None, fn=0, kind='fillet'):
     from .. import names
     from ..badcad import Solid
-    if not isinstance(query, names.Edges):
-        raise TypeError(f'{kind} needs edges, such as a.faces.top & b.faces.side, or a.faces.sharp()')
-    if not r > 0: raise ValueError(f'a {kind} needs a radius over 0, not {r}')
     s = Surfaces(part.manifold, part.names)
-    mask = query._mask(s, part) & (s.bends < 1 - 1e-6)
+    mask, sizes = names.edge_sizes(query, s, part, r, kind)
+    mask &= s.bends < 1 - 1e-6
     if not mask.any(): raise names.FilletError('the faces along these edges are already smooth')
-    picked = {int(s.edge_of[h]): acos(float(np.clip(s.bends[h], -1, 1))) for h in np.flatnonzero(mask)}
-    body = _rounded(part.manifold, picked, r, kind)
+    twin = s.half_edges[2]
+    body = _rounded(part.manifold, s, {int(s.edge_of[h]): (h, float(sizes[h]), float(sizes[twin[h]])) for h in np.flatnonzero(mask).tolist()}, kind)
     id = body.new_id
     return Solid(body, names.join(body, part.names, names._new_table(id, names.Whole(kind, 'side'))))
 
-def _rounded(body, edges, r, kind):
-    """Rounds or bevels edges, given as {edge: bend}"""
-    from ..names import FilletError
+def _rounded(body, s, edges, kind):
+    """Rounds or bevels edges, given as {edge: (half edge, size on its left, size on its right)}"""
+    from ..names import FilletError, one_size
     api = BRepFilletAPI_MakeFillet(body.shape) if kind != 'chamfer' else BRepFilletAPI_MakeChamfer(body.shape)
-    for e, bend in edges.items():
+    for e, (h, a, b) in edges.items():
         if api.Contour(body.edge(e)): continue  # it came along with one that it runs on from
-        api.Add(float(r if kind != 'chamfer' else r * tan(bend / 2)), body.edge(e))
+        if a == b: api.Add(a, body.edge(e))
+        else: api.Add(a, b, body.edge(e), body.face(int(s.half_edges[3][h])))
+    for i in range(1, api.NbContours() + 1): one_size(_along_contour(api, i, body, s, edges), kind)
     try: api.Build()
     except Exception as e: raise FilletError(f'opencascade could not make this {kind}') from e
-    if not api.IsDone(): raise FilletError(f'opencascade could not make this {kind}. Is {r} too large for the faces beside it?')
-    if not _valid(api.Shape()): raise FilletError(f'opencascade made a broken solid of this {kind}. Try another radius, or solid.meshed()')
+    most = max(max(a, b) for _, a, b in edges.values())
+    if not api.IsDone(): raise FilletError(f'opencascade could not make this {kind}. Is {most:g} too large for the faces beside it?')
+    if not _valid(api.Shape()): raise FilletError(f'opencascade made a broken solid of this {kind}. Try another size, or solid.meshed()')
     shape, id = _compound(_solids(api.Shape())), Manifold.reserve_ids(1)
     out = Body(shape, _follow(shape, api, [body], (id, STILL, 0)))
     out.new_id = id
+    return out
+
+def _along_contour(api, i, body, s, edges):
+    """The sizes on both sides of all edges of a contour that have them, as seen by one who walks along it"""
+    start, end, twin = s.half_edges[:3]
+    out, last = [], None
+    for j in range(1, api.NbEdges(i) + 1):
+        e = body.edges.FindIndex(api.Edge(i, j)) - 1
+        h = int(np.flatnonzero(s.edge_of == e)[0])
+        if last is not None and start[h] != end[last] and end[h] != start[last]: h = int(twin[h])
+        last = h
+        if e not in edges: continue
+        g, a, b = edges[e]
+        out.append((a, b) if g == h else (b, a))
     return out
 
 def extrude_edges(shape, height, c, style, top, bottom, fn=0):
@@ -644,8 +659,8 @@ def extrude_edges(shape, height, c, style, top, bottom, fn=0):
     s, edges = Surfaces(solid), {}
     for h in range(len(s.bends)):
         n = _normal(solid.face(s.half_edges[3][h]))
-        if s.bends[h] < 0.5 and (top and n[2] > 0.5 or bottom and n[2] < -0.5): edges[int(s.edge_of[h])] = pi / 2
-    return _ends(_rounded(solid, edges, c, 'chamfer' if style == 'chamfer' else 'fillet').shape)
+        if s.bends[h] < 0.5 and (top and n[2] > 0.5 or bottom and n[2] < -0.5): edges[int(s.edge_of[h])] = h, float(c), float(c)
+    return _ends(_rounded(solid, s, edges, 'chamfer' if style == 'chamfer' else 'fillet').shape)
 
 
 # Queries

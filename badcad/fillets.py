@@ -4,8 +4,10 @@ Rounds edges with a rolling ball, on flat and curved faces, inside and outside.
 A ball of radius r rolls along the edge and touches the faces on both sides. 
 Where it goes from one flat facet of the mesh to the next, there is a slice: an
 arc from one contact to the other. The slices make a tool, which is cut off an 
-outside edge or added to an inside edge. For a chamfer, a slice goes straight from
-one contact to the other.
+outside edge or added to an inside edge. 
+
+A chamfer needs no ball. A slice goes straight between two points, one on each 
+face, that are at a given distance from the edge.
 
 There are three choices, all of them arguments of `fillet`: which bends are 
 sharp, which folds are only an uneven face, and how fine the arcs are. The 
@@ -27,23 +29,24 @@ PARALLEL = 1 - (10*ROUND)**2
 
 
 def fillet(part, query, r, sharp=40, uneven=None, fn=0, kind='fillet'):
-    if not isinstance(query, _names.Edges):
-        raise TypeError(f'{kind} needs edges, such as a.faces.top & b.faces.side, or a.faces.sharp()')
-    if not r > 0:
-        raise ValueError(f'a {kind} needs a radius over 0, not {r}')
     s = _names.Surfaces(part.manifold, part.names)
-    mask = query._mask(s, part)
+    mask, sizes = _names.edge_sizes(query, s, part, r, kind)
+    least, r = float(sizes[mask].min()), float(sizes[mask].max())
+    if kind == 'fillet' and least < r:
+        raise NotImplementedError(f'the manifold engine makes fillets of one radius at a time, not {least:g} and {r:g}. '
+            'Use one call for each, or the opencascade engine')
     left, right = s.half_edges[3], s.half_edges[4]
     bend = np.arccos(np.clip((s.normals[left] * s.normals[right]).sum(1)[mask].min(), -1, 1))
-    job = _Job(r, np.cos(np.radians(sharp)), r/10 if uneven is None else uneven, 
+    job = _Job(r, np.cos(np.radians(sharp)), least/10 if uneven is None else uneven, 
         fn or get_circular_segments(r), bend, kind)
     before, best, failed = _shape(part.manifold), None, None
     # Slices that follow the creases of the mesh give clean rims. But crumpled faces have no order to follow, which 
     # may leave crumbs or tunnels. So if the part gets more or fewer pieces or tunnels, compare with plain slices
-    for follow in (True, False):
+    # A chamfer has no ball that needs an order
+    for follow in (False,) if job.flat else (True, False):
         job.follow = follow
         try:
-            new = job.fillet(part, mask)
+            new = job.fillet(part, mask, sizes)
         except FilletError as e:
             failed = failed or e
             continue
@@ -179,8 +182,9 @@ def _trim(tool, normal, offset):
 
 class _Net:
     """The triangles of a part, their neighbours, and which edges end a face: its walls"""
-    def __init__(self, part, mask, job):
-        self.job, r = job, job.r
+    def __init__(self, part, mask, job, sizes=None):
+        """`sizes` has one for each half edge: how far to go on the face to its left"""
+        self.job, r, self.sizes = job, job.r, sizes
         s = self.s = _names.Surfaces(part.manifold, part.names)
         self.P, self.T = s.verts, s.tris
         self.start, self.end, self.twin, *_ = s.half_edges
@@ -316,6 +320,13 @@ class _Net:
                     if h in run: break
                     run |= {h, int(self.twin[h])}
             for h in run: self.wall_ends[h] = ends
+
+    def two(self, h):
+        """The sizes on the left and on the right of an edge"""
+        return float(self.sizes[h]), float(self.sizes[self.twin[h]])
+
+    def way(self, h):
+        return _unit(self.P[self.end[h]] - self.P[self.start[h]])
 
     def walls_at(self, v):
         return [h for h in self.at[v] if self.wall[h]]
@@ -454,12 +465,21 @@ class _Side:
             if not any(net.same(self.facets[i], f) for f in out): out.append(self.facets[i])
         return tuple(out) if len(out) < 3 else (out[0], out[-1])
 
-    def bulge(self, p, c, contact, length):
-        """How far the face goes beyond the straight line from the edge to the contact"""
+    def out_to(self, far, edge):
+        """The first point that is this far from the line of the edge, or the end. Also its direction and way from the edge"""
+        flat = lambda v: v - (v @ edge)[:, None]*edge
+        a, d = flat(self.a - self.a[0]), flat(self.d)
+        i = int(np.argmax(np.r_[np.linalg.norm(a+d, axis=1)[:-1] >= far, True]))
+        dd, ad, aa = d[i] @ d[i], a[i] @ d[i], a[i] @ a[i]
+        u = min((np.sqrt(max(0, ad*ad + dd*(far*far - aa))) - ad)/max(dd, 1e-300), 1)
+        return self.a[i] + u*self.d[i], self.d[i], self.before[i] + u*self.long[i]
+
+    def bulge(self, p, out, contact, length):
+        """How far the face goes `out` beyond the straight line from the edge to the contact"""
         x = np.array(self.points)[self.before[:len(self.points)] < length] - p
         if not len(x): return 0.
         w = contact - p
-        return max(0., float(((x - w*_along(0*x, w, x)[:, None]) @ _unit(contact - c)).max()))
+        return max(0., float(((x - w*_along(0*x, w, x)[:, None]) @ out).max()))
 
 
 class _Faces:
@@ -493,19 +513,21 @@ class _Job:
     """One fillet or chamfer, with its choices"""
     def __init__(self, r, sharp, uneven, fn, bend, kind):
         self.kind, self.flat = kind, kind == 'chamfer'
+        # for a chamfer, r is the largest size and only a unit for lengths
         self.r, self.sharp, self.uneven, self.follow = r, sharp, uneven, True
         # flat strips across the widest fillet. Samples are as far apart as those strips are wide
         self.k = 1 if self.flat else max(2, int(np.ceil(fn*bend/(2*np.pi) - ROUND)))
-        self.step = 2*np.pi*r/fn
+        self.step, self.sagitta = 2*np.pi*r/fn, r*(1 - np.cos(np.pi/fn))
         self.turn = 2*np.pi/fn
 
-    def fillet(self, part, mask):
-        new = self.round(part, mask)
+    def fillet(self, part, mask, sizes):
+        new = self.round(part, mask, sizes)
         return self.tidy(new)
 
-    def round(self, part, mask, again=False):
-        net, r = _Net(part, mask, self), self.r
+    def round(self, part, mask, sizes, again=False):
+        net, r = _Net(part, mask, self, sizes), self.r
         paths, cut, add = net.paths(), [], []
+        for path, _ in paths: _names.one_size([net.two(h) for h in path], self.kind)
         corners = {int(v) for path, closed in paths if not closed for v in (net.start[path[0]], net.end[path[-1]])}
 
         # Where outside and inside edges meet, the rarer kind goes first, and the rest run round it
@@ -518,11 +540,11 @@ class _Job:
             now = np.zeros(len(mask), bool)
             for path, _ in paths:
                 if any(h in first or int(net.twin[h]) in first for h in path): now[path] = True
-            new = self.round(part, now, True)
+            new = self.round(part, now, sizes, True)
             new = _solid(_joined_corners(new.manifold, ROUND*r/2), new.names)
-            rest = self.rest_of(part, net, now, new)
+            rest, sizes = self.rest_of(part, net, now, new)
             if not rest.any(): raise FilletError('the outside edges were lost when the inside edges were filled')
-            return self.round(new, rest, True)
+            return self.round(new, rest, sizes, True)
 
         faces, runs = {v: net.sectors(v) for v in corners}, []
         for path, closed in paths:
@@ -567,19 +589,28 @@ class _Job:
         return _solid(m, _names.join(m, part.names, tool.names))
 
     def rest_of(self, part, net, done, new):
-        """The chosen edges that are still to do, in a part where some are done"""
+        """The chosen edges that are still to do, in a part where some are done, and their sizes"""
         def sides(net):
             who = _identity(net.s)
             own = [who[i] for i in net.s.surface[np.arange(len(net.twin))//3]]
             return own, [own[t] for t in net.twin]
         done = done | done[net.twin]
         own, across = sides(net)
-        want = {frozenset((own[h], across[h])) for h in np.flatnonzero(net.chosen & ~done)}
+        def wanted(own, across):
+            """The size on a face, along its edge with another"""
+            out = {}
+            for h in np.flatnonzero(net.chosen & ~done).tolist():
+                if out.setdefault((own[h], across[h]), net.sizes[h]) != net.sizes[h]:
+                    raise NotImplementedError(f'two faces that meet in edges of different sizes, {out[own[h], across[h]]:g} '
+                        f'and {net.sizes[h]:g}, are not implemented where outside and inside edges meet. Use one call for each')
+            return out
+        want = wanted(own, across)
         s = _names.Surfaces(new.manifold, new.names)
         old = _names.Named(part)._mask(s, new)
         plain = _Net(new, np.zeros(len(s.half_edges[0]), bool), self)
         a, b = sides(plain)
-        left = np.array([frozenset(x) in want for x in zip(a, b)]) & plain.wall
+        left = np.array([x in want for x in zip(a, b)]) & plain.wall
+        sizes = np.array([want.get(x, np.nan) for x in zip(a, b)])
 
         # and the short edges round the new fillets. Such an edge turns a corner on one face, from the edge with another
         # face to the edge with a third, where those two met in an edge that is done. The seams along a new fillet also
@@ -593,7 +624,7 @@ class _Job:
             x, y = flush(own[h]), flush(across[h])
             if x != y: into[x] = y
         own, across, a, b = ([flush(x) for x in row] for row in (own, across, a, b))
-        met = set()
+        want, met = wanted(own, across), set()
         for v in {int(v) for v in net.start[done]}:
             groups = []
             for h in net.at[v]:
@@ -603,22 +634,23 @@ class _Job:
             met |= {frozenset(g) for g in groups}
         fresh = ~old[np.arange(len(left))//3] | ~old[plain.twin//3]
         # The end of a fillet can be so slim that its edges pass for folds, but it is known here where they lead
-        ways, at = {}, {}    # the edges that it may take from each corner, and the (face, other face) of the rest there
+        ways, at = {}, {}    # the edges that it may take from each corner, and the (face, other face) of the rest there. If
+        # an edge comes to the corner with `face` on its left, then what goes on from there has it on the left too
         for h in np.flatnonzero(plain.sharp & fresh & ~left).tolist(): ways.setdefault(int(plain.start[h]), []).append(h)
         for h in np.flatnonzero(left).tolist():
             for v in (int(plain.start[h]), int(plain.end[h])):
-                if v in ways: at.setdefault(v, set()).update(((a[h], b[h]), (b[h], a[h])))
-        found = []
+                if v in ways: at.setdefault(v, {}).update({(a[h], b[h]): v == plain.end[h], (b[h], a[h]): v == plain.start[h]})
         for v, here in at.items():
-            for face, other in here:
+            for (face, other), on_left in here.items():
                 for faces in met:
                     if other not in faces: continue
                     to = {(face, x) for x in faces if x != other or len(faces) == 1}
-                    if len(faces) > 1 and to & here: continue    # they still meet
-                    found += self.shortest(plain, ways, v, lambda w: w != v and to & at.get(w, set()))
-        left[found] = True
-        left[plain.twin[found]] = True
-        return left
+                    if len(faces) > 1 and to & here.keys(): continue    # they still meet
+                    for h in self.shortest(plain, ways, v, lambda w: w != v and to & at.get(w, {}).keys()):
+                        g = int(plain.twin[h])
+                        left[[h, g]] = True
+                        sizes[[h, g] if on_left else [g, h]] = want[face, other], want[other, face]
+        return left, sizes
 
     def shortest(self, net, ways, v, there):
         """The shortest way from a corner to one that is `there`, over some of the edges. Coarse ones have many bends"""
@@ -651,7 +683,7 @@ class _Job:
     def end_planes(self, net, around, h, out, sign):
         """The planes that cut a tool to shape at a corner, and how far the tool has to go on before that"""
         q, r = len(around), self.r
-        if q < 2 or self.follow and self.fades(net, around): return [], 0
+        if q < 2 or (self.follow or self.flat) and self.fades(net, around): return [], 0
         v = net.start[h]
         at = net.P[v]
         i = next(i for i, (w, *_) in enumerate(around) if w == h)
@@ -660,8 +692,11 @@ class _Job:
             other = around[j][0]    # the next edge along a face that both share
             if not net.chosen[other] or net.convex[other] != net.convex[h]: continue
             if q == 2 or self.angle(net, v, around[face][1]) > np.pi*(1 + FINE):    # the edges turn away from each other: go on to the plane halfway
+                if net.two(h) != net.two(other)[::-1]:    # one has the face on its left, and the other on its right
+                    raise NotImplementedError(f'chamfers of different sizes that turn away from each other, as at {_at(at)}, '
+                        'are not implemented on the manifold engine')
                 n = _unit(-out - _unit(net.P[net.end[other]] - at))
-                planes.append((n, n @ at))
+                planes.append((n, n @ at - ROUND*r))    # a little past it, or rounding would leave a slit between the two
                 skip.add(beyond)
         for j, (_, tris, _) in enumerate(around):
             if j in mine or j in skip: continue
@@ -790,23 +825,14 @@ class _Job:
         return Manifold.batch_boolean(out, OpType.Add)
 
     def ball(self, net, v, around, sign):
-        """All edges at v are rounded: move its faces in by r, and put a ball wherever three of them meet"""
-        r, at = self.r, net.P[v]
-        n = np.array([self.normal(net, tris) for _, tris, _ in around])*sign
-        centres = {}
-        for t in itertools.combinations(range(len(n)), 3):
-            if abs(np.linalg.det(n[list(t)])) < ROUND**1.5: continue
-            x = np.linalg.solve(n[list(t)], -r*np.ones(3))
-            if (n @ x < -r + ROUND*r).all(): centres[frozenset(np.flatnonzero(abs(n @ x + r) < ROUND*r).tolist())] = x
-        points = []
-        for touches, x in centres.items():
-            f = n[sorted(touches)]    # the faces are in order round the corner
-            mid = _unit(f.sum(0))
-            patches = [tuple(f)] if len(f) == 3 else [(a, b, mid) for a, b in zip(f, np.roll(f, -1, 0))]
-            # it cuts just deeper than the strips that it meets
-            patch = f if self.flat else [q for p in patches for q in _ball_patch(*p, self.k)]
-            points += [at + x + r*(1 - 3*FINE)*q for q in patch]
-        if not points:
+        """
+        The tool for a corner where all edges are done. For a fillet, move the faces in by r, and put a ball wherever three
+        of them meet. For a chamfer, take the point on each face where the rims of two flats meet
+        """
+        r, at, edges = self.r, net.P[v], [h for h, *_ in around]
+        n, ways = np.array([self.normal(net, tris) for _, tris, _ in around])*sign, [net.way(h) for h in edges]
+        points, reach = self.rims(net, edges, ways, at) if self.flat else self.balls(n, ways, at)
+        if not len(points):
             if self.fades(net, around): return Manifold()
             raise FilletError(f'no ball of r={r:g} fits the corner at {_at(at)}')
         # The tool is all between the balls and a point just outside the corner: what of them can be seen from there, and
@@ -831,15 +857,57 @@ class _Job:
         sides = [t for x, y in outline for t in ((x, y, up[y]), (x, up[y], up[x]), (up[x], up[y], 2*m)) if len({*t}) == 3]
         tool = _closed_mesh(np.vstack((verts, over(verts), tip)), np.vstack((seen[:, ::-1], sides)))
         # If the corner leans so much that a ball lies behind the end of an edge, then the strip begins at the ball
-        for i, (h, *_) in enumerate(around):
-            way = _unit(net.P[net.end[h]] - at)
-            far = max((x @ way for touches, x in centres.items() if {i, (i-1) % len(n)} <= touches), default=0)
+        for far, way in zip(reach, ways):
             if far < 0: tool = tool.trim_by_plane(-way, FINE*r - far - at @ way)
         return tool
 
+    def balls(self, n, ways, at):
+        """Points on the balls in a corner, and how far along each edge its ball lies"""
+        r, centres, points = self.r, {}, []
+        for t in itertools.combinations(range(len(n)), 3):
+            if abs(np.linalg.det(n[list(t)])) < ROUND**1.5: continue
+            x = np.linalg.solve(n[list(t)], -r*np.ones(3))
+            if (n @ x < -r + ROUND*r).all(): centres[frozenset(np.flatnonzero(abs(n @ x + r) < ROUND*r).tolist())] = x
+        for touches, x in centres.items():
+            f = n[sorted(touches)]    # the faces are in order round the corner
+            mid = _unit(f.sum(0))
+            patches = [tuple(f)] if len(f) == 3 else [(a, b, mid) for a, b in zip(f, np.roll(f, -1, 0))]
+            # it cuts just deeper than the strips that it meets
+            points += [at + x + r*(1 - 3*FINE)*q for p in patches for q in _ball_patch(*p, self.k)]
+        return points, [max((x @ way for touches, x in centres.items() if {i, (i-1) % len(n)} <= touches), default=0)
+            for i, way in enumerate(ways)]
+
+    def rims(self, net, edges, ways, at):
+        """The point on each face of a corner where the rims of its two flats meet, and how far along each edge they lie"""
+        points = []
+        for g, h, a, b in zip(edges, edges[1:] + edges[:1], ways, ways[1:] + ways[:1]):
+            across = np.linalg.norm(np.cross(a, b))
+            if across < ROUND: raise FilletError(f'two edges at {_at(at)} are in one line, and their flats have no corner')
+            points.append((a*net.two(h)[1] + b*net.two(g)[0])/across)
+        points = np.array(points)
+        return at + points, [max(points[i] @ way, points[i-1] @ way) for i, way in enumerate(ways)]
+
     # slices
 
-    def section(self, net, ends, ha, hb, p, tan, na, nb, sign, rest):
+    def flat_section(self, net, ends, ha, hb, p, tan, na, nb, sign, rest, edge):
+        """Two points in the plane square to the edge at p, each at its distance from the line of the edge"""
+        found = []
+        for h, out, far, stay in zip((ha, hb), (na, nb), net.two(ha), rest):
+            side = _Side(net, h, p, tan)
+            past = far + 4*FINE*self.r    # so that a crease just there is seen
+            side.reach(past)
+            while not side.done and np.linalg.norm(np.cross(side.points[-1] - p, edge)) < past: side.reach(2*side.length)
+            real = side.length
+            if side.done and (ends & net.wall_ends[side.wall] or (sign > 0 and not stay)): side.go_on(2*far, self.r)
+            x, way, length = side.out_to(far, edge)
+            up = lambda way: _unit(np.cross(way, tan))
+            out = sign*up(way)*np.sign(up(side.d[0]) @ out)    # out of the part, or into it for one that is added
+            found.append((x, out, length, length <= real + ROUND*self.r, side.where(net, x, self.r), side.bulge(p, out, x, length)))
+        (a, da, la, on_a, fa, up_a), (b, db, lb, on_b, fb, up_b) = found
+        return dict(p=p, tan=tan, c=(a+b)/2, a=a, b=b, la=la, lb=lb, on=(on_a, on_b), fa=fa, fb=fb, bulge=max(up_a, up_b),
+            out=(da, db), arc=np.array([a, b]))
+
+    def section(self, net, ends, ha, hb, p, tan, na, nb, sign, rest, edge):
         """The ball in the plane square to the edge at p"""
         r = self.r
         sides = _Side(net, ha, p, tan), _Side(net, hb, p, tan)
@@ -859,7 +927,7 @@ class _Job:
             reach = [max(f, 2*(l + r)) if x else f for f, l, x in zip(reach, (la, lb), short)]
         return dict(p=p, tan=tan, c=c, a=a, b=b, la=la, lb=lb, on=(la <= real[0] + ROUND*r, lb <= real[1] + ROUND*r),
             fa=sides[0].where(net, a, r), fb=sides[1].where(net, b, r),
-            bulge=max(sides[0].bulge(p, c, a, la), sides[1].bulge(p, c, b, lb)))
+            bulge=max(side.bulge(p, _unit(x-c), x, l) for side, x, l in zip(sides, (a, b), (la, lb))))
 
     def settle(self, sides, p, tan, na, nb, sign):
         """Newton's method for the centre that is r from both sides"""
@@ -897,23 +965,28 @@ class _Job:
             (t0, t1), (a0, a1), (b0, b1) = ((corner(x, i), corner(x, i+1)) for x in (d, na, nb))
             def at(t):
                 inside = min(max(t, eps), 1-eps)    # so that the walk starts in the triangles of this piece
-                s = self.section(net, ends, h, twins[i], a + (b-a)*inside, 
-                    _unit(t0+(t1-t0)*t), _unit(a0+(a1-a0)*t), _unit(b0+(b1-b0)*t), sign, rest)
+                s = (self.flat_section if self.flat else self.section)(net, ends, h, twins[i], a + (b-a)*inside, 
+                    _unit(t0+(t1-t0)*t), _unit(a0+(a1-a0)*t), _unit(b0+(b1-b0)*t), sign, rest, d[i])
                 s['p'] = a + (b-a)*t
                 return s
             def split(t, x, u, y):
                 """x, and what has to be between x and y"""
-                near = self.follow or max(abs(x['la']-y['la']), abs(x['lb']-y['lb'])) < self.step
-                if near and net.linked(x['fa'], y['fa']) and net.linked(x['fb'], y['fb']) or (u-t)*length < self.step/32: 
-                    return [x]
-                z = at((t+u)/2)
-                return split(t, x, (t+u)/2, z) + split((t+u)/2, z, u, y)
+                pairs = (x['fa'], y['fa']), (x['fb'], y['fb'])
+                if self.flat:    # its rims are only straight within a facet
+                    near = all(v == w or v and w and set(v) & set(w) for v, w in pairs) and self.twist(x, y) < self.sagitta
+                else:
+                    near = self.follow or max(abs(x['la']-y['la']), abs(x['lb']-y['lb'])) < self.step
+                    near = near and all(net.linked(v, w) for v, w in pairs)
+                if near or (u-t)*length < (ROUND*r if self.flat else self.step/32): return [x]
+                w = t + (u-t)*(self.crossing(net, x, y) if self.flat else .5)
+                z = at(w)
+                return split(t, x, w, z) + split(w, z, u, y)
             eps = min(ROUND*r/length, FINE)
             ts = np.linspace(0, 1, int(np.ceil(length/self.step)) + 1)
             if len(ts) > 3:
                 # Along flat faces nothing changes, so that the slices at both ends of a clear stretch are enough
                 level = min(na[i] @ nb[i], a0 @ b0, a1 @ b1)
-                reach = (r + r*np.sqrt(max(0, 1 - level)/max(1 + level, ROUND)))*(1 + FINE)
+                reach = (r if self.flat else r + r*np.sqrt(max(0, 1 - level)/max(1 + level, ROUND)))*(1 + FINE)
                 lean = min(t0 @ d[i], t1 @ d[i])    # a slice that leans meets the face further along
                 margin = self.step + reach*np.sqrt(max(0, 1 - lean**2))/max(lean, ROUND)
                 clear = net.clear(h, reach)(ts*length, margin) & net.clear(twins[i], reach)(length - ts*length, margin)
@@ -925,6 +998,7 @@ class _Job:
             last = row[-1]
             for j in range(len(ts)-1): out += split(ts[j], row[j], ts[j+1], row[j+1])
         if not closed or self.follow and facets(last) != facets(out[0]): out.append(last)
+        if self.flat: return self.paired(net, out, closed)
         return out if self.follow else self.straightened(out)
 
     def straightened(self, slices):
@@ -935,6 +1009,110 @@ class _Job:
             u = np.linalg.norm(y[9:]-x[9:])/max(np.linalg.norm(z[9:]-x[9:]), 1e-300)
             if abs(x + (z-x)*u - y).max() > ROUND*self.r: keep.append(i)
         return [slices[i] for i in keep] + slices[-1:]
+
+    # the slices of a chamfer
+
+    def crossing(self, net, x, y):
+        """
+        Where between two slices a rim goes over the crease between two facets, from 0 to 1. Within a facet it is nearly 
+        straight, so it is where the line from the one to the other would cross
+        """
+        for f, z in ('fa', 'a'), ('fb', 'b'):
+            if not x[f] or not y[f] or len(x[f]) + len(y[f]) != 2 or (x[f][0], y[f][0]) not in net.shared: continue
+            f, g = x[f][0], y[f][0]
+            # how far each is from the plane of the other facet. On the crease, that is 0 for both
+            off = abs((x[z] - net.point[g]) @ net.normal[g]), abs((y[z] - net.point[f]) @ net.normal[f])
+            if min(off) > ROUND**2*self.r: return min(max(off[0]/sum(off), .02), .98)
+        return .5
+
+    def bends(self, net, points, ways, facets=None):
+        """
+        Which of the points on a rim it has to go through: where it comes to another facet, and where it bends. Those on
+        a crease are moved right onto it, or each near miss would leave a sliver
+        """
+        n, keep, creases = len(points), {0, len(points)-1}, set()
+        def onto(i, pair):
+            normal = np.array([net.normal[f] for f in pair])
+            off = np.array([net.normal[f] @ (net.point[f] - points[i]) for f in pair])
+            move = np.linalg.lstsq(normal, off, rcond=ROUND)[0]
+            if np.linalg.norm(move) > 20*FINE*self.r: return False
+            if 0 < i < n-1:
+                points[i] += move
+                creases.add(i)
+            return True
+        other = lambda f, g: f != g and not (f and g and any(net.same(x, y) for x in f for y in g))
+        for i in range(1, n if facets else 0):
+            f, g = facets[i-1], facets[i]
+            if other(f, g):
+                pair = (f[0], g[0]) if f and g and len(f) + len(g) == 2 and (f[0], g[0]) in net.shared else None
+                if not pair or not (onto(i, pair) or onto(i-1, pair)): keep |= {i-1, i}
+            elif g and len(g) == 2 and i < n-1 and other(f, facets[i+1]) and not onto(i, g): keep.add(i)
+        keep = sorted(keep | creases)
+        todo, out = list(zip(keep, keep[1:])), set(keep)
+        while todo:
+            i, j = todo.pop()
+            if j < i+2: continue
+            x, d = points[i+1:j], points[j] - points[i]
+            away = np.linalg.norm(x - points[i] - _along(points[i], d, x)[:, None]*d, axis=1)
+            k = i + 1 + int(away.argmax())
+            # from one crease to the next the rim is straight, unless the edge really turns there
+            off = ROUND*self.r if facets is None else self.sagitta if not {i, j} <= creases else max(self.sagitta, .01*self.r)
+            if away.max() > off:
+                out.add(k)
+                todo += [(i, k), (k, j)]
+        done = [0]    # and it only goes forward
+        for i in sorted(out)[1:]:
+            ahead = lambda k: (points[i] - points[k]) @ ways[i] > ROUND*self.r
+            if i == n-1:
+                while len(done) > 1 and not ahead(done[-1]): done.pop()
+            elif not ahead(done[-1]): continue
+            done.append(i)
+        return done
+
+    def paired(self, net, slices, closed):
+        """
+        As few slices as will do. Both rims and the edge are lines that bend in their own places. Where those are close 
+        together, one slice goes through all of them, though it is then not quite square to the edge
+        """
+        if closed: slices = slices + slices[:1]
+        lines = {z: np.array([s[z] for s in slices]) for z in 'pab'}
+        T = np.r_[0, np.cumsum(np.linalg.norm(np.diff(lines['p'], axis=0), axis=1))]
+        ways = [s['tan'] for s in slices]
+        bends = {z: self.bends(net, lines[z], ways, [s['f'+z] for s in slices] if z != 'p' else None) for z in 'pab'}
+        room = {z: np.minimum(np.diff(T[bends[z]])[:-1], np.diff(T[bends[z]])[1:]) for z in 'pab'}
+        room = {(z, i): min(.6*x, self.r/2) for z in 'pab' for i, x in zip(bends[z][1:-1], room[z])}
+        groups = [{}]
+        for x, z, i in sorted((T[i], z, i) for z in 'pab' for i in bends[z][1:-1]):
+            q = groups[-1]
+            if z in q or q and x - min(T[j] for j in q.values()) > min(room[y] for y in [(z, i), *q.items()]): groups.append(q := {})
+            q[z] = i
+        # Each slice has its own place on each line. Where a line has no bend of its own, that is between its bends
+        groups = [dict.fromkeys('pab', 0), *(q for q in groups if q), dict.fromkeys('pab', len(T)-1)]
+        X = np.array([np.mean([T[i] for i in q.values()]) for q in groups])
+        places = {z: np.interp(X, *zip(*[(x, T[q[z]]) for x, q in zip(X, groups) if z in q])) for z in 'pab'}
+        def slice_(x, place):
+            p, a, b = (np.array([np.interp(at, T[bends[z]], y) for y in lines[z][bends[z]].T]) for z, at in zip('pab', place))
+            return x, place, {**slices[int(abs(T - x).argmin())], 'p': p, 'a': a, 'b': b, 'c': (a+b)/2, 'arc': np.array([a, b])}
+        rows = [slice_(x, np.array(place)) for x, *place in zip(X, *(places[z] for z in 'pab'))]
+        out = rows[:1]
+        for y in rows[1:]:
+            todo = [y]
+            while todo:    # and more of them where the flat is twisted
+                x, y = out[-1], todo[-1]
+                if self.twist(x[2], y[2]) < self.sagitta or y[0] - x[0] < self.step/32: out.append(todo.pop())
+                else: todo.append(slice_((x[0]+y[0])/2, (x[1]+y[1])/2))
+        bulge = np.array([s['bulge'] for s in slices])
+        X = [x for x, *_ in out]
+        for i, (x, _, s) in enumerate(out):
+            near = (T >= X[max(i-1, 0)] - ROUND*self.r) & (T <= X[min(i+1, len(X)-1)] + ROUND*self.r)
+            near[abs(T - x).argmin()] = True
+            out[i] = {**s, 'bulge': bulge[near].max(), 'on': tuple(any(slices[j]['on'][k] for j in np.flatnonzero(near)) for k in (0, 1))}
+        return out[:-1 if closed else None]
+
+    def twist(self, x, y):
+        """How far two triangles between these slices are from the twisted face that goes straight from each to the other"""
+        a, b = x['a'] - x['b'], y['a'] - y['b']
+        return abs((a-b) @ _unit(np.cross(a+b, y['p'] - x['p'])))/4
 
     # slices that follow the creases
 
@@ -1219,11 +1397,13 @@ class _Job:
         r, rows = self.r, []
         for s in slices:
             c, arc = s['c'], self.arc(s)
-            da, db = _unit(s['a']-c), _unit(s['b']-c)
+            da, db = s['out'] if 'out' in s else (_unit(s['a']-c), _unit(s['b']-c))
             open_ = 1 + da @ db    # 0 if the two faces are back to back
             if np.linalg.norm(da-db) < ROUND: raise FilletError(f'the two faces run into each other near {_at(s["p"])}')
             # The tip is the edge itself, or where the tangents meet if that is further out, as on a round face
-            tips = [s['p']] + ([c + r*(da+db)/open_] if open_ > ROUND else [])
+            meet = c + r*(da+db)/max(open_, ROUND)
+            if 'out' in s: meet = s['a'] + (s['b']-s['a']) @ db/max(1 - (da @ db)**2, ROUND**2)*(db - da*(da @ db))
+            tips = [s['p']] + ([meet] if open_ > ROUND else [])
             tip = max(tips, key=lambda x: (x-c) @ (da+db))
             past = OVERLAP*r + s['bulge']
             tip = s['tip'] if 'tip' in s else tip + ((1 if sign > 0 else 5)*OVERLAP*r + s['bulge']/max(open_, ROUND))*(da+db)

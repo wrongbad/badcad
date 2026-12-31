@@ -57,13 +57,13 @@ def rounded(part, query, r, change=None, within=.02, how='fillet', **choices):
     new = getattr(part, how)(query, r, **{'fn': 64, **choices})
     assert shape(new) == shape(part), f'pieces and tunnels went from {shape(part)} to {shape(new)}'
     more, less = (new.manifold - part.manifold).volume(), (part.manifold - new.manifold).volume()
-    assert min(more, less) < 1e-4*r**3, f'it added {more} and also removed {less}'
+    assert min(more, less) < 1e-4*(r or 3)**3, f'it added {more} and also removed {less}'
     assert max(more, less) > 0, 'nothing changed'
     if change is not None:
         assert abs(more - less - change) < within*abs(change), f'changed by {more - less:.4f}, not {change:.4f}'
     return new
 
-def flattened(part, query, r, change=None, within=1e-3, **choices):
+def flattened(part, query, r=None, change=None, within=1e-3, **choices):
     return rounded(part, query, r, change, within, 'chamfer', **choices)
 
 CORNER = 1 - np.pi/4    # what is missing from a rounded square corner, for r = 1
@@ -461,18 +461,23 @@ def test_chamfer_of_a_box():
         area = 2*(34*24 + 34*14 + 24*14) + 3*2**.5*4*(34 + 24 + 14) + 8*18*3**.5/4
         assert abs(new.manifold.surface_area() - area) < .05    # no film is left on the faces
 
-def test_chamfer_cuts_back_by_the_angle():
+def test_chamfer_measures_along_the_faces():
+    """From the edge, whatever its angle is"""
     for angle in (30, 60, 90, 120, 135):
         t = np.radians(angle)
         wedge = outline([[0, 0], [40, 0], [40*np.cos(t), 40*np.sin(t)]], 10)
-        back = 3/np.tan(t/2)
-        flattened(wedge, wedge.faces.side.sharp().near(0, 0, 5), 3, -back**2*np.sin(t)/2*10)
+        edge = wedge.faces.side.sharp().near(0, 0, 5)
+        flattened(wedge, edge, 3, -3**2*np.sin(t)/2*10)
+        assert abs(volume(wedge.chamfer(edge @ 3)) - volume(wedge.chamfer(edge, 3))) < 1e-9
 
 def test_chamfer_of_round_faces():
     plate, post = cube(60, 60, 6, center=True), cylinder(r=8, h=20, fn=64)
     flattened(plate + post, plate.faces.top & post.faces.side, 2, 2*np.pi*(8 + 2/3)*2, 2e-3)
     flattened(plate + post, post.faces.top & post.faces.side, 2, -2*np.pi*(8 - 2/3)*2, 2e-3)
-    flattened(*pipes(10, 10), 5, 1000/3)
+    # equal pipes, where the edge fades into a smooth face at both sides
+    sin = np.sin((np.arange(1000) + .5)*np.pi/500)
+    length_by_bend = 20*np.pi*np.mean(np.sqrt(1 - sin**4)*np.sqrt(1 + sin**2))
+    for d, within in (2, .05), (5, .15): no_fins(flattened(*pipes(10, 10), d, d*d/2*length_by_bend, within), d)
     flattened(*pipes(10, 6), 2)
     flattened(*pipes(10, 9.5), 2)
     for points in (bean(), teardrop()):
@@ -490,6 +495,90 @@ def test_chamfer_of_uneven_corners():
         part = Solid(Manifold.hull_points(np.vstack(([1, 2, 20], base)))).as_original()
         flattened(part, part.faces.sharp(), 1.5)
     flattened(*crumpled(2.5, 48, 40, .5), 2)
+
+
+# chamfers with two sizes. Some of these are by Johnathon Selstad, from #24
+
+def test_two_sizes_on_one_edge():
+    box = cube(40, 30, 20)
+    f = box.faces
+    for query in (f.top @ 5 & f.front @ 2, f.front @ 2 & f.top @ 5, (f.top & f.front) @ 2 & f.top @ 5):
+        new = flattened(box, query, None, -40*5*2/2, 1e-6)
+        assert not new.contains((20, 3, 19.5)) and new.contains((20, .5, 17))
+    assert flattened(box, f.top @ 2 & f.front @ 5, None, -200, 1e-6).contains((20, 3, 19.5))
+    # 90 degrees is not special
+    wedge = cube(30, 30, 20).trim_by_plane(x=-1, y=-1, offset=-30/2**.5)
+    flattened(wedge, wedge.faces.front @ 6 & wedge.faces.cut @ 4, None, -20*6*4/2*np.sin(np.pi/4), 1e-6)
+
+def test_two_sizes_on_round_faces():
+    plate, post = cube(60, 60, 6, center=True), cylinder(r=10, h=20, fn=256)
+    for out, up in ((5, 2), (2, 5)):
+        foot = plate.faces.top @ out & post.faces.side @ up
+        flattened(plate + post, foot, None, np.pi*out*up*(10 + out/3))
+        flattened(post, post.faces.top @ out & post.faces.side @ up, None, -np.pi*out*up*(10 - out/3))
+        flattened(plate - post.move(z=-10), foot, None, -np.pi*out*up*(10 + out/3))
+    part, joint = pipes(10, 6)
+    for a, b in ((3, 1.5), (1.5, 3)): no_fins(flattened(part, joint @ a & joint._a @ b), 1.5)
+
+def test_chamfers_of_round_faces_are_clean():
+    """No folds, and not many more triangles than it takes: a rim bends only where it goes over a crease"""
+    plate, turned = cube(60, 60, 8, center=True), cylinder(r=10, h=40, center=True, fn=64).rotate(x=15)
+    straight, ball = cylinder(r=10, h=40, fn=256), sphere(r=14, fn=96)
+    for part, query, most in (
+            (plate + turned, plate.faces.top & turned.faces.side, 500), (plate - turned, plate.faces.top & turned.faces.side, 500),
+            (plate + straight, plate.faces.top & straight.faces.side, 600), (plate + ball, plate.faces.top & ball.faces, 900),
+            (*pipes(10, 6), 1000), (*pipes(10, 9.5), 1500), (*pipes(10, 10), 300)):
+        new = no_fins(flattened(part, query, 2), 2)
+        assert new.num_tri() - part.num_tri() < most
+
+def test_two_sizes_at_corners():
+    box = cube(40, 30, 20)
+    f = box.faces
+    three = f.top @ 4 | f.front @ 1.5
+    new = flattened(box, (f.top & f.front | f.top & f.right | f.front & f.right) & (f.right @ 1.5 | three))
+    assert not new.contains((20, 1, 19.9)) and new.contains((20, .1, 18.4))
+    ell = polygon([(0, 0), (40, 0), (40, 12), (14, 12), (14, 30), (0, 30)]).extrude(10)
+    flattened(ell, ell.faces.top @ 3 & ell.faces.side @ 1.5, None, -(140*1.5*3/2 - (5-1)*1.5*3**2/3), 1e-6)
+    block, plate = square(20, 16, center=True).extrude(14), cube(60, 60, 6, center=True)
+    foot = plate.faces.top @ 5 & block.faces.side @ 2
+    flattened(plate + block, foot, None, 72*5 + 4*2*5**2/3, 1e-5)
+
+def test_sizes_where_outside_and_inside_edges_meet():
+    """The short edges round the corners of the block have the same sizes as the long ones, each on the right side"""
+    block, plate = square(20, 16, center=True).extrude(14), cube(60, 60, 6, center=True)
+    walls = block.faces.side
+    new = (plate + block).chamfer(walls.sharp() @ 2 | plate.faces.top @ 4 & walls @ 1)
+    assert shape(new) == (1, 0)
+    x, z, d = 9*np.array([1, 0]) + [0, 7], 3, np.array([1, 1])/2**.5     # the middle of a corner, on the floor
+    at = lambda out, up: (*(x + out*d), z + up)
+    assert new.contains(at(.1, .9)) and not new.contains(at(.1, 1.1))
+    assert new.contains(at(3.9, .01)) and not new.contains(at(4.1, .01)) and not new.contains(at(2, .6))
+
+def test_sizes_on_the_edges_of_a_box():
+    """Every edge gets the sizes that the query says, on the right sides"""
+    box = cube(40, 30, 20)
+    f = box.faces
+    caps, walls, front = f.top | f.bottom, f.left | f.right | f.front | f.back, f.top & f.front
+    def cuts(new):
+        """How far back from the edge at the front of the top, on the top and on the front, and at the front and left"""
+        go = lambda *p: next(x for x in np.arange(.05, 9, .1) if new.contains(p[0](x)))
+        found = go(lambda x: (20, x, 19.999)), go(lambda x: (20, .001, 20 - x)), go(lambda x: (x, .001, 10)), go(lambda x: (.001, x, 10))
+        return tuple(int(round(x - .05)) for x in found)
+    for query, r, want in (
+        (f.sharp(), 2, (2, 2, 2, 2)),
+        (f.sharp() @ 5 | (caps & walls) @ 2, None, (2, 2, 5, 5)),
+        (f.sharp() @ 5 & (caps & walls) @ 2, None, (2, 2, 0, 0)),
+        (f.sharp() @ 5 | caps & walls @ 2, None, (5, 2, 5, 5)),
+        (caps @ 5 & walls @ 2, None, (5, 2, 0, 0)),
+        (caps @ 5 | walls @ 2, None, (5, 2, 2, 2)),
+        (f.sharp() | caps @ 5, 3, (5, 3, 3, 3)),
+        (f.sharp() @ 3 | caps @ 5 | (f.left | f.right) @ 3 | (f.front | f.back) @ 2, None, (5, 2, 2, 3)),
+        (f.top, 3, (3, 3, 0, 0)), (f.top @ 3, None, (3, 3, 0, 0)), (f.top @ 3, 1, (3, 1, 0, 0)),
+        (front & f.top @ 4, 1, (4, 1, 0, 0)), (front & f.top @ 4, None, (4, 4, 0, 0)),
+    ):
+        assert cuts(flattened(box, query, r)) == want, query
+    # an edge that is found from both faces is only one
+    assert len(box.edges(f.top)) == len(box.edges(f.top @ 3)) == 1 and len(box.edges(f.sharp() & caps)) == 2
 
 
 # choices
@@ -546,16 +635,18 @@ def test_margins_do_not_matter():
 
 def slices_of(part, query, r, how='fillet', everywhere=False):
     """The part with a fillet, and how many slices were worked out. `everywhere` has them close together all along"""
-    section, clear, count = fillets._Job.section, fillets._Net.clear, []
+    name = 'section' if how == 'fillet' else 'flat_section'
+    section, clear, count = getattr(fillets._Job, name), fillets._Net.clear, []
     def counted(*args):
         count.append(1)
         return section(*args)
     try:
-        fillets._Job.section = counted
+        setattr(fillets._Job, name, counted)
         if everywhere: fillets._Net.clear = lambda net, h, reach: lambda x, margin: np.zeros(len(x), bool)
         return getattr(part, how)(query, r, fn=64), len(count)
     finally:
-        fillets._Job.section, fillets._Net.clear = section, clear
+        setattr(fillets._Job, name, section)
+        fillets._Net.clear = clear
 
 def test_long_edges_need_few_slices():
     """Only where something is near the edge. The result is the same as with slices all along"""
@@ -598,11 +689,28 @@ def test_names():
 
 def test_errors():
     box = cube(20, 20, 20)
-    raises(TypeError, lambda: box.fillet(box.faces.top, 2), 'edges')
+    raises(TypeError, lambda: box.fillet('top', 2), 'fillet needs a query for edges')
     raises(ValueError, lambda: box.fillet(box.faces.top & box.faces.front, 0), 'over 0')
     raises(ValueError, lambda: box.fillet(box.faces.top & box.faces.front, -1), 'over 0')
-    raises(TypeError, lambda: box.chamfer(box.faces.top, 2), 'chamfer needs edges')
     raises(NameNotFound, lambda: box.fillet(box.faces.top & box.faces.bottom, 1))
+    raises(ValueError, lambda: box.fillet(box.faces.top), 'without a size')
+    raises(ValueError, lambda: box.chamfer(box.faces.sharp() | box.faces.top @ 2), 'without a size')
+    raises(TypeError, lambda: box.chamfer(box.faces.top & box.faces.front, (2, 3)), 'one number')
+
+def test_what_is_not_implemented():
+    box = cube(20, 20, 20)
+    f = box.faces
+    raises(NotImplementedError, lambda: box.fillet(f.top @ 3 & f.front @ 2), 'elliptic')
+    raises(NotImplementedError, lambda: box.fillet((f.top & f.front) @ 3 | (f.bottom & f.back) @ 2), 'one radius at a time')
+    a, b = cube(20, 20, 10), cube(20, 20, 10).move(20)
+    raises(NotImplementedError, lambda: (a + b).chamfer((a.faces.top & a.faces.front) @ 1 | (b.faces.top & b.faces.front) @ 2), 'smooth run')
+    a, b = cube(40, 12, 10), cube(14, 30, 10)
+    notch = lambda x, y: (a + b).chamfer((a.faces.top & a.faces.back) @ x | (b.faces.top & b.faces.right) @ y)
+    assert abs(volume(a + b) - volume(notch(2, 2)) - (26 + 18)*2 - 8/3) < 1e-4
+    raises(NotImplementedError, lambda: notch(2, 3), 'turn away')
+    # one size is not refused, however it is written
+    for x, y in ((f.top @ 3 & f.front @ 3, None), ((f.top & f.front) @ 3, None), (f.top @ 3 & f.front, 3), (f.top & f.front, 3)):
+        assert abs(volume(box.fillet(x, y)) - volume(box.fillet(f.top & f.front, 3))) < 1e-9
 
 # crumpled faces
 
