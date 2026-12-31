@@ -720,6 +720,8 @@ class _Job:
         for x, y in zip(gaps, gaps[1:]):
             inside = [[w for w in found if x < w[0] and w[1] < y] for found in events]
             if any(inside): turns += self.trace(net, *inside, sign, many, tan)
+        # A ball as large as the face it goes round stays in place, or goes backwards. Then it has no creases to follow
+        if closed and any(max(i) - min(i) >= n for i in ([i for w in q['a']+q['b'] for i in w[:2]] for q in turns)): return slices
 
         def on_crease(w, c):    # the point of the crease that is nearest to the ball
             h = net.shared[w[2], w[3]]

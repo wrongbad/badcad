@@ -172,6 +172,26 @@ def test_mouth_of_a_hole():
     plate, hole = cube(60, 60, 12, center=True), cylinder(r=8, h=60, fn=64, center=True)
     rounded(plate - hole, plate.faces.top & hole.faces.side, 3, -ring(8, 3, 1), .03)
 
+def dome(r, R=5, n=64):
+    """What a rim fillet takes off a post with n flats, also if r is larger than the post"""
+    a = R*np.cos(np.pi/n)
+    d = (np.arange(4000) + .5)/4000*r
+    w = np.maximum(0, a - r + np.sqrt(r*r - (r - d)**2))
+    return n*np.tan(np.pi/n)*float((a*a - w*w).sum())*r/4000
+
+def test_a_radius_as_large_as_the_post():
+    """The ball stays in place or goes backwards, which once cut off most of the post"""
+    post = cylinder(d=10, h=20)
+    block, pocket = cube(40, 40, 20), cylinder(d=10, h=30).move(20, 20, 5)
+    for r in (4.9, 5, 5.5, 6):
+        rounded(post, post.faces.top & post.faces.side, r, -dome(r), .002, fn=128)
+        rounded(block - pocket, pocket.faces.bottom & pocket.faces.side, r, dome(r), .002, fn=128)
+
+@todo('fillets that touch each other exactly leave tunnels between them that are too small to see')
+def test_fillets_that_just_touch():
+    box = cube(40, 30, 20)
+    rounded(box, box.faces.sharp(), 10)
+
 def test_pipes():
     for r1, r2, r, change in ((10, 10, 2, 21.52), (10, 10, 5, 132.1), (10, 6, 2, 17.3), (10, 6, 5, 105.6), (10, 9.9, 5, 132.2), (10, 9.5, 2, 21.06)):
         part, joint = pipes(r1, r2)
