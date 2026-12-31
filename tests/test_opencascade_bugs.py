@@ -12,20 +12,27 @@ import os
 import subprocess
 import sys
 import time
+import numpy as np
 import pytest
 pytest.importorskip('OCP')
-from OCP.BRepAlgoAPI import BRepAlgoAPI_Common
+from OCP.BRepAdaptor import BRepAdaptor_Surface
+from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakeWire
 from OCP.BRepCheck import BRepCheck_Analyzer
+from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
 from OCP.BRepGProp import BRepGProp
 from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeOffset
-from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCone, BRepPrimAPI_MakeCylinder
-from OCP.GeomAbs import GeomAbs_Arc
+from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCone, BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakePrism
+from OCP.GeomAPI import GeomAPI_Interpolate
+from OCP.GeomAbs import GeomAbs_Arc, GeomAbs_Plane
 from OCP.GProp import GProp_GProps
 from OCP.IntAna import IntAna_QuadQuadGeo
+from OCP.TColgp import TColgp_HArray1OfPnt
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
+from OCP.TopExp import TopExp
 from OCP.TopoDS import TopoDS
-from OCP.TopTools import TopTools_ListOfShape
-from OCP.gp import gp_Ax2, gp_Ax3, gp_Circ, gp_Cone, gp_Dir, gp_Pnt
+from OCP.TopTools import TopTools_IndexedMapOfShape, TopTools_ListOfShape
+from OCP.gp import gp_Ax2, gp_Ax3, gp_Circ, gp_Cone, gp_Dir, gp_Pnt, gp_Vec
 
 def bug(why):
     return pytest.mark.skipif(not os.environ.get('OCC_BUGS'), reason=f'OpenCascade bug: {why}')
@@ -84,6 +91,52 @@ a, b = (BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(*p), gp_Dir(0, -1, 0)), 2.0, 4.0, 2.5
 BRepAlgoAPI_Common(a, b)
 '''])
     assert run.returncode == 0
+
+
+def parts(shape, kind):
+    found = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(shape, kind, found)
+    return [found.FindKey(i) for i in range(1, found.Extent() + 1)]
+
+@bug('a fillet is done, but the solid is not valid')
+@pytest.mark.parametrize('boolean, radius, x, y, lean, r', [
+    (BRepAlgoAPI_Fuse, 6, 7, 1, -5, 1),
+    (BRepAlgoAPI_Fuse, 2, 5, 4, 20, 1),
+    (BRepAlgoAPI_Cut, 6, -7, 2, 20, 2),
+], ids=['not closed', 'edges cross just before they meet', 'a face looks the wrong way'])
+def test_fillet_is_valid(boolean, radius, x, y, lean, r):
+    # A leaning post or hole in a block, with a fillet where it meets the top. The first loses 770 mm3, where it should 
+    # add some. In the others only a detail is wrong. badcad checks all fillets, and raises a FilletError for these
+    lean = math.radians(lean)
+    axis = gp_Ax2(gp_Pnt(x, y, 0), gp_Dir(math.sin(lean), 0, math.cos(lean)))
+    block = boolean(BRepPrimAPI_MakeBox(gp_Pnt(-10, -10, -10), 20.0, 20.0, 20.0).Shape(), BRepPrimAPI_MakeCylinder(axis, radius, 30.0).Shape()).Shape()
+    assert BRepCheck_Analyzer(block).IsValid()
+    surfaces = [(BRepAdaptor_Surface(TopoDS.Face_s(f)), parts(f, TopAbs_EDGE)) for f in parts(block, TopAbs_FACE)]
+    top = [e for s, edges in surfaces if s.GetType() == GeomAbs_Plane and s.Plane().Location().Z() == 10 for e in edges]
+    side = [e for s, edges in surfaces if s.GetType() != GeomAbs_Plane for e in edges]
+    fillet = BRepFilletAPI_MakeFillet(block)
+    for e in top:
+        if any(e.IsSame(o) for o in side) and not fillet.Contour(TopoDS.Edge_s(e)): fillet.Add(r, TopoDS.Edge_s(e))
+    fillet.Build()
+    assert fillet.IsDone() and BRepCheck_Analyzer(fillet.Shape()).IsValid()
+
+
+@bug('the volume inside a spline with many points is off by 9%, when asked for a precision of 1e-7')
+def test_volume_of_a_spline_prism():
+    # With no precision asked for, it is off by 4%. badcad uses VolumePropertiesGK, which gets it right
+    t = np.linspace(0, 2 * np.pi, 54, endpoint=False)
+    r = 100 + 15 * np.sin(5 * t) + 6 * np.sin(11 * t)
+    points = TColgp_HArray1OfPnt(1, len(t))
+    for i, (x, y) in enumerate(zip(r * np.cos(t), r * np.sin(t)), 1): points.SetValue(i, gp_Pnt(x, y, 0))
+    spline = GeomAPI_Interpolate(points, True, 1e-7)
+    spline.Perform()
+    curve = spline.Curve()
+    x, y = np.array([curve.Value(u).Coord()[:2] for u in np.linspace(curve.FirstParameter(), curve.LastParameter(), 20000, endpoint=False)]).T
+    area = abs(x @ np.roll(y, -1) - y @ np.roll(x, -1)) / 2
+    face = BRepBuilderAPI_MakeFace(BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(curve).Edge()).Wire(), True).Face()
+    p = GProp_GProps()
+    BRepGProp.VolumeProperties_s(BRepPrimAPI_MakePrism(face, gp_Vec(0, 0, 100)).Shape(), p, 1e-7, False, False)
+    assert p.Mass() == pytest.approx(100 * area, rel=1e-4)
 
 
 @bug('a disc with a round hole has no inward offset, with any kind of join')
