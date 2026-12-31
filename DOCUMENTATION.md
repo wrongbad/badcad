@@ -493,6 +493,8 @@ A warp moves only the vertices. First use `refine_to_length()`, so that there ar
 | `bounding_box()` | `(xmin, ymin, zmin, xmax, ymax, zmax)` |
 | `volume()` | the volume. `get_volume()` is the old name. |
 | `surface_area()` | the surface area. `get_surface_area()` is the old name. |
+| `slice(z=0)` | the cut at the height `z`, as a `Shape`. This is the same as `cross_section(solid, z)`. |
+| `mesh_arrays()` | the mesh as two numpy arrays: the vertices (N×3, float64) and the vertex indices of each triangle (M×3) |
 | `genus()` | the number of through holes. A cube is 0, and a ring is 1. For more than one body, add the number of bodies minus 1. |
 | `is_empty()` | `True` if the solid has no material |
 | `num_vert()` | the number of vertices |
@@ -922,9 +924,18 @@ To make a hole with a thread, subtract a rod that is slightly larger than the sc
 
 ## Solids from data
 
-### `mesh(verts, tris, merge=True)`
+### `mesh(verts, tris, merge=True, check=True, dtype=np.float64)`
 
-Returns a solid from an N×3 array of points and an M×3 array of point indices. `merge=True` first joins points in the same position. A mesh that is not closed raises `ValueError`.
+Returns a solid from an N×3 array of points and an M×3 array of point indices. A mesh that is not closed raises `ValueError`.
+
+- `merge=True` first joins points in the same position. Thus a mesh with its own points for each triangle, as in STL, closes.
+- `check=True` turns over a mesh that winds clockwise (seen from outside). `check=False` keeps the winding as it is, and does not calculate the volume.
+- `dtype=np.float32` keeps the points in single precision, as STL files do. Any `dtype` but `np.float32` and `np.float64` raises `ValueError`.
+
+```python
+verts, tris = part.mesh_arrays()
+copy = mesh(verts, tris)
+```
 
 ### `level_set(sdf, bounds, edge_length, level=0, tolerance=-1)`
 
