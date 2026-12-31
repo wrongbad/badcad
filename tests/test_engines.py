@@ -100,6 +100,7 @@ def test_fillets():
 
 def test_no_triangles_until_asked():
     part, plate, _ = drilled()
+    assert repr(part) == 'Solid(x 0..40, y 0..30, z 0..5, volume 5748.67, 7 faces)'
     for ask in (lambda: part.num_tri(), lambda: part.warp(lambda p: p), lambda: part.faces.top.triangles, lambda: part.project(),
                 lambda: hull(cylinder(3, 3), sphere(3).move(9))):
         with pytest.raises(EngineError): ask()

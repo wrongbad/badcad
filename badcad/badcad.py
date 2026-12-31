@@ -127,7 +127,8 @@ class Solid:
 
     def __repr__(self):
         if self.is_empty(): return 'Solid(empty)'
-        return f'Solid({_range("xyz", self.bounding_box())}, volume {self.volume():.6g})'
+        parts = f'{self.num_tri()} triangles' if self.engine == 'manifold' else f'{self.manifold.faces.Extent()} faces'
+        return f'Solid({_range("xyz", self.bounding_box())}, volume {self.volume():.6g}, {parts})'
 
     def _repr_mimebundle_(self, **kwargs):
         if self.is_empty():
