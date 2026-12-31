@@ -328,6 +328,22 @@ def test_all_edges_of_uneven_pyramids():
         part = Solid(Manifold.hull_points(np.vstack((top, base)))).as_original()
         rounded(part, part.faces.sharp(), 1.5)
 
+def test_all_edges_of_leaning_pyramids():
+    """With all edges round, no point is further than r from the pyramid that is smaller by r on all sides, or closer"""
+    r = 1.5
+    for seed, n in ((21, 4), (186, 4), (60, 3), (172, 5), (134, 7)):
+        rng = np.random.default_rng(1000 + seed)
+        a = (np.arange(n) + rng.uniform(-.4, .4, n))*2*np.pi/n
+        top = rng.uniform(-1, 1, 3)*(14, 14, 4) + [0, 0, rng.uniform(8, 30)]
+        part = Solid(Manifold.hull_points(np.vstack((top, np.c_[25*np.cos(a), 25*np.sin(a), 0*a])))).as_original()
+        s, inner = names.Surfaces(part.manifold, part.names), part.manifold
+        for normal, tri in zip(s.normals, s.tris):
+            inner = inner.trim_by_plane((-normal).tolist(), r - normal @ s.verts[tri[0]])
+        new = rounded(part, part.faces.sharp(2), r, sharp=2)
+        inner, new = (names.Surfaces(m, part.names) for m in (inner, new.manifold))
+        away = [fillets._nearest(inner.verts[inner.tris], x)[0].min() for x in new.verts[new.tris].mean(1)]
+        assert .97*r < min(away) and max(away) < 1.04*r, (seed, min(away)/r, max(away)/r)
+
 def test_all_edges_inside_a_cavity():
     box = cube(50, 50, 50)
     part = box - cube(30, 24, 20).move(10, 10, 10)
