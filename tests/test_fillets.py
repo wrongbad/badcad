@@ -87,6 +87,25 @@ def plan(a, b, r, back, flat=False):
     if flat: return (a + 2*back)*(b + 2*back) - 2*(r + (2 - 2**.5)*back)**2
     return (a + 2*back)*(b + 2*back) - (4 - np.pi)*(r + back)**2
 
+def coarse(a, b, h, r, n):
+    """The volume of a block of a x b x h with a foot and a rim and its uprights rounded by r, with n flats to each"""
+    t = np.linspace(0, np.pi/2, n+1)
+    back = np.interp((np.arange(4000) + .5)/4000*r, r*(1 - np.cos(t)), r*(1 - np.sin(t)))
+    area = lambda x: (a + 2*x)*(b + 2*x) - (4 - 2*n*np.sin(np.pi/2/n))*(r + x)**2
+    return float(sum(area(x) + area(-x) for x in back))*r/4000 + (h - 2*r)*area(0)
+
+def ball_fits(part, new, r):
+    """How much of the new surface does not have a ball of radius r on it that only just touches the part"""
+    corners = lambda s: s.verts[s.tris]
+    old, now = (names.Surfaces(x.manifold, x.names) for x in (part, new))
+    old, tris, n = corners(old), corners(now), now.normals
+    area = np.linalg.norm(np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]), axis=1)
+    away = lambda x: fillets._nearest(old, x)[0].min()
+    sign = 1 if volume(new) > volume(part) else -1
+    fresh = [i for i in np.flatnonzero(area > 1e-4*r*r) if away(tris[i].mean(0)) > 1e-3*r]
+    bad = [i for i in fresh if abs(away(tris[i].mean(0) + sign*r*n[i]) - r) > .05*r]
+    return area[bad].sum()/area[fresh].sum()
+
 def outline(points, h):
     """A post with this outline"""
     return polygon(np.asarray(points).tolist()).extrude(h)
@@ -182,6 +201,67 @@ def test_all_edges_of_a_pocket():
                 + (10 - 2*r)*plan(20, 16, r, 0, flat))
             assert shape(new) == (1, 0)
             assert np.isclose(outside - volume(new), hole, rtol=1e-3), (how, fn, outside - volume(new), hole)
+
+def test_coarse_corners():
+    """With few flats, or a low `sharp`, the bends of a fillet are as sharp as an edge. It has to follow them all the same"""
+    plate, boss = cube(40, 30, 6), cube(16, 12, 14).move(12, 9, 0)
+    block = plate + boss
+    edges = plate.faces.top & boss.faces | block.faces(boss.faces).sharp()
+    box = cube(40, 30, 20)
+    pocket = box - cube(20, 16, 10).move(10, 7, 10)
+    for r in (1, 2.5):
+        for fn, sharp in ((6, 40), (8, 40), (8, 20), (12, 40), (16, 15)):
+            n = max(2, fn//4)
+            new = block.fillet(edges, r, fn=fn, sharp=sharp)
+            assert shape(new) == (1, 0)
+            assert abs(volume(new) - volume(plate) - coarse(16, 12, 8, r, n)) < .15*r**3, (r, fn, sharp)
+            new = pocket.fillet(pocket.faces.sharp(), r, fn=fn, sharp=sharp)
+            outside = volume(box.fillet(box.faces.sharp(), r, fn=fn, sharp=sharp))
+            assert shape(new) == (1, 0)
+            assert abs(outside - volume(new) - coarse(20, 16, 10, r, n)) < .15*r**3, (r, fn, sharp)
+
+def test_the_ball_turns_round_a_sharp_corner():
+    """At the foot of a box it leaves one wall, turns round the upright, and goes on along the next"""
+    plate, boss = cube(60, 50, 6), cube(16, 12, 14).move(22, 19, 0)
+    part, foot = plate + boss, plate.faces.top & boss.faces
+    for r in (1, 2, 4):
+        for fn, within in ((64, .008), (128, .002)):
+            no_fins(rounded(part, foot, r, CORNER*r*r*56 + ring(0, r, 1), within, fn=fn), r)
+    # the same for the rim of a pocket, and the chamfer keeps its ridge
+    box = cube(40, 30, 20)
+    hole = cube(20, 16, 10).move(10, 7, 10)
+    no_fins(rounded(box - hole, box.faces.top & hole.faces, 2, -CORNER*4*72 - ring(0, 2, 1), .008), 2)
+    flattened(part, foot, 2, 2*56 + 4*8/3)
+
+def test_the_ball_turns_round_uneven_corners():
+    plate = cube(40, 40, 6, center=True).move(0, 0, -3)
+    def leaning(k):
+        q = [[x*(7 - i*k), y*(6 - i*k), 10*i] for x in (-1, 1) for y in (-1, 1) for i in (0, 1)]
+        return Solid(Manifold.hull_points(np.array(q, float))).as_original()
+    nubs = dict(
+        leaning_in=leaning(4), leaning_out=leaning(-3),
+        triangle=polygon([(-8, -5), (9, -4), (0, 9)]).extrude(10),
+        knife=polygon([(-9, -1), (9, 0), (-9, 1)]).extrude(10),
+        with_inside_corner=polygon([(-7, -7), (7, -7), (7, -1), (-1, -1), (-1, 7), (-7, 7)]).extrude(10),
+        lower_than_the_ball=cube(14, 12, 1, center=True).move(0, 0, .5),
+        half_round=(cylinder(r=7, h=10, fn=64) & cube(20, 20, 40, center=True).move(10, 0, 0)).as_original(),
+        near_the_rim=cube(14, 12, 10, center=True).move(-12.2, 0, 5),
+        skew=cube(12, 10, 16, center=True).rotate(12, 17, 30).move(0, 0, 3))
+    for name, nub in nubs.items():
+        part = plate + nub
+        new = part.fillet(plate.faces.top & nub.faces, 2, fn=64)
+        assert shape(new) == shape(part), name
+        no_fins(new, 2)
+        assert ball_fits(part, new, 2) < 1e-3, (name, ball_fits(part, new, 2))
+    # and on round faces
+    for base in (cylinder(r=16, h=40, center=True, fn=96).rotate(x=90), sphere(r=16, fn=64)):
+        nub = cube(12, 10, 30, center=True).move(0, 0, 15)
+        no_fins(rounded(base + nub, base.faces & nub.faces, 2, fn=48), 2)
+    # and along edges that are not straight
+    x = np.linspace(-16, 16, 60)
+    snake = sweep(circle(d=9), np.stack([x, 5*np.sin(x/7), 0*x], axis=1))
+    new = no_fins(rounded(plate + snake, plate.faces.top & snake.faces, 2), 2)
+    assert ball_fits(plate + snake, new, 2) < 1e-3
 
 def test_a_star_with_uneven_corners():
     star = polygon([(0, 0), (20, -12), (14, 4), (22, 20), (4, 14), (-12, 22), (-4, 5)]).extrude(12)
