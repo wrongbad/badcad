@@ -220,6 +220,33 @@ def test_coarse_corners():
             assert shape(new) == (1, 0)
             assert abs(outside - volume(new) - coarse(20, 16, 10, r, n)) < .15*r**3, (r, fn, sharp)
 
+def test_all_edges_of_a_cross():
+    """However it is turned. Rounding leaves some corners twice after the first half of the edges"""
+    def cross(size, length):
+        x = cube(length, size, size, center=True)
+        return x + x.rotate(0, 0, 90) + x.rotate(0, 90, 0)
+    for size, r, how in (8, 1.5, 'chamfer'), (6.3, 1, 'chamfer'), (8, .7, 'fillet'), (7, 2, 'fillet'):
+        part = cross(size, 4.5*size)
+        volumes = []
+        for turn in (0, 0, 0), (45, 0, 0), (10, 20, 30):
+            turned = part.rotate(*turn).move(turn[0]/3, .1, 0)
+            new = no_fins(getattr(turned, how)(turned.faces.sharp(), r, fn=32), r, .03)
+            assert shape(new) == (1, 0)
+            volumes.append(new.volume())
+        assert np.ptp(volumes) < .02*r**3, f'{size} {how} {volumes}'
+
+def test_all_edges_of_a_star():
+    """The top of a fillet in a wide corner is so slim that its edges look like folds"""
+    points = [((12 if i % 2 else 7)*np.array([np.cos(a), np.sin(a)])).tolist() for i, a in enumerate(np.arange(10)*np.pi/5)]
+    plate = cube(40, 40, 6, center=True)
+    part = plate + polygon(points).extrude(10)
+    volumes = []
+    for fn in 16, 32, 64:
+        new = no_fins(part.fillet(part.faces.sharp(), 1.5, fn=fn), 1.5, .03)
+        assert shape(new) == (1, 0)
+        volumes.append(new.volume())
+    assert np.ptp(volumes) < 10, volumes
+
 def test_the_ball_turns_round_a_sharp_corner():
     """At the foot of a box it leaves one wall, turns round the upright, and goes on along the next"""
     plate, boss = cube(60, 50, 6), cube(16, 12, 14).move(22, 19, 0)

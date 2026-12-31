@@ -141,6 +141,30 @@ def _groups(n, a, b):
         if (new == group).all(): return group
         group = new
 
+def _joined_corners(manifold, near):
+    """
+    Rounding can leave two corners in one place, and then the edges between and beside them lead astray. This makes 
+    them one, and each face keeps its number, by which it has its name. simplify() alone only does so for the nearest
+    """
+    mesh = manifold.to_mesh64()
+    V, T, face = np.array(mesh.vert_properties), np.array(mesh.tri_verts).astype(np.int64), np.array(mesh.face_id)
+    count = np.diff(np.array(mesh.run_index).astype(np.int64))//3
+    run = np.repeat(np.arange(len(count)), count)
+    to = np.arange(len(V))
+    if len(mesh.merge_from_vert): to[np.array(mesh.merge_from_vert).astype(int)] = np.array(mesh.merge_to_vert).astype(int)
+    T = to[T]
+    while True:    # to join two can bring another one near
+        a, b = T.ravel(), np.roll(T, -1, axis=1).ravel()
+        short = np.linalg.norm(V[a, :3] - V[b, :3], axis=1) < near
+        if not short.any(): break
+        T = _groups(len(V), a[short], b[short])[T]
+        keep = (T != np.roll(T, 1, axis=1)).all(1)
+        T, run, face = T[keep], run[keep], face[keep]
+    ends = np.r_[0, np.cumsum(np.bincount(run, minlength=len(count)))]*3
+    return Manifold(Mesh64(V, T.astype(np.uint64), run_index=ends.astype(np.uint64), 
+        run_original_id=np.array(mesh.run_original_id), run_transform=np.array(mesh.run_transform), face_id=face,
+        tolerance=manifold.get_tolerance())).simplify()
+
 def _trim(tool, normal, offset):
     """The part of the tool in front of a plane. Rounding can break a cut, and it then works on a turned copy"""
     out = tool.trim_by_plane(normal, offset)
@@ -203,7 +227,8 @@ class _Net:
         shallow[h] = self._depth(h) < job.uneven
         fold = same & (shallow | shallow[self.twin])
         self.chosen = mask | mask[self.twin]
-        self.wall = (level < job.sharp) & ~fold | self.chosen
+        self.sharp = level < job.sharp
+        self.wall = self.sharp & ~fold | self.chosen
         # and so is a crease inside one face that is no deeper than that at r from it
         flat = np.sqrt(1 - min(1, job.uneven/r)**2)
         self.crease = (level < np.where(same, min(flat, PARALLEL), PARALLEL)) & ~fold
@@ -494,6 +519,7 @@ class _Job:
             for path, _ in paths:
                 if any(h in first or int(net.twin[h]) in first for h in path): now[path] = True
             new = self.round(part, now, True)
+            new = _solid(_joined_corners(new.manifold, ROUND*r/2), new.names)
             rest = self.rest_of(part, net, now, new)
             if not rest.any(): raise FilletError('the outside edges were lost when the inside edges were filled')
             return self.round(new, rest, True)
@@ -567,8 +593,9 @@ class _Job:
                 groups = [g for g in groups if not g & pair] + [pair.union(*(g for g in groups if g & pair))]
             met |= {frozenset(g) for g in groups}
         fresh = ~old[np.arange(len(left))//3] | ~old[plain.twin//3]
+        # The end of a fillet can be so slim that its edges pass for folds, but it is known here where they lead
         ways, at = {}, {}    # the edges that it may take from each corner, and the (face, other face) of the rest there
-        for h in np.flatnonzero(plain.wall & fresh & ~left).tolist(): ways.setdefault(int(plain.start[h]), []).append(h)
+        for h in np.flatnonzero(plain.sharp & fresh & ~left).tolist(): ways.setdefault(int(plain.start[h]), []).append(h)
         for h in np.flatnonzero(left).tolist():
             for v in (int(plain.start[h]), int(plain.end[h])):
                 if v in ways: at.setdefault(v, set()).update(((a[h], b[h]), (b[h], a[h])))
@@ -825,6 +852,7 @@ class _Job:
         for _ in range(60):
             (da, ga, a, la), (db, gb, b, lb) = (s.nearest(c, r) for s in sides)
             miss = np.array([da-r, db-r, (c-p) @ tan])
+            if not np.isfinite(miss).all(): return None    # as on a face without any width
             if abs(miss).max() < 1e-3*ROUND*r: break
             step = np.linalg.lstsq(np.array([ga, gb, tan]), miss, rcond=None)[0]
             c = c - step*min(1, r/3/max(np.linalg.norm(step), 1e-300))
