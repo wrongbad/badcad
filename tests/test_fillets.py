@@ -340,6 +340,9 @@ def test_all_edges_of_leaning_pyramids():
         for normal, tri in zip(s.normals, s.tris):
             inner = inner.trim_by_plane((-normal).tolist(), r - normal @ s.verts[tri[0]])
         new = rounded(part, part.faces.sharp(2), r, sharp=2)
+        # thin films and slits show in the area
+        area, want = new.manifold.surface_area(), inner.minkowski_sum(sphere(r=r).manifold).surface_area()
+        assert abs(area - want) < 2e-3*want, (seed, area, want)
         inner, new = (names.Surfaces(m, part.names) for m in (inner, new.manifold))
         away = [fillets._nearest(inner.verts[inner.tris], x)[0].min() for x in new.verts[new.tris].mean(1)]
         assert .97*r < min(away) and max(away) < 1.04*r, (seed, min(away)/r, max(away)/r)
@@ -390,10 +393,14 @@ def test_a_radius_as_large_as_the_post():
         rounded(post, post.faces.top & post.faces.side, r, -dome(r), .002, fn=128)
         rounded(block - pocket, pocket.faces.bottom & pocket.faces.side, r, dome(r), .002, fn=128)
 
-@todo('fillets that touch each other exactly leave tunnels between them that are too small to see')
 def test_fillets_that_just_touch():
-    box = cube(40, 30, 20)
-    rounded(box, box.faces.sharp(), 10)
+    for box in cube(40, 30, 20), cube(30, 20, 20):
+        for fn in (16, 32, 64): rounded(box, box.faces.sharp(), 10, fn=fn)
+
+@todo('a tunnel far too small to see is left when a cube turns into a ball')
+def test_cube_to_ball():
+    box = cube(20, 20, 20)
+    rounded(box, box.faces.sharp(), 10, fn=64)
 
 def test_pipes():
     for r1, r2, r, change in ((10, 10, 2, 21.52), (10, 10, 5, 132.1), (10, 6, 2, 17.3), (10, 6, 5, 105.6), (10, 9.9, 5, 132.2), (10, 9.5, 2, 21.06)):
@@ -450,7 +457,9 @@ def test_chamfer_of_a_box():
     assert one.faces.chamfer.names == ['chamfer.side']
     # each of the 8 corners keeps a sixth of a 3 mm cube, behind a flat triangle
     for part in (box, box.rotate(20, 30, 40)):
-        flattened(part, f.sharp(), 3, -4.5*4*(34 + 24 + 14) - 8*27*5/6, 1e-3)
+        new = flattened(part, f.sharp(), 3, -4.5*4*(34 + 24 + 14) - 8*27*5/6, 1e-3)
+        area = 2*(34*24 + 34*14 + 24*14) + 3*2**.5*4*(34 + 24 + 14) + 8*18*3**.5/4
+        assert abs(new.manifold.surface_area() - area) < .05    # no film is left on the faces
 
 def test_chamfer_cuts_back_by_the_angle():
     for angle in (30, 60, 90, 120, 135):

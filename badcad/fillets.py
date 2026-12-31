@@ -871,8 +871,12 @@ class _Job:
         # flat sides from its outline. The corner has to be right between that point and the balls, however much it leans
         way = _unit(np.mean(points, 0) - at)
         tip = at - OVERLAP*r*way/max(-(n @ way).max(), OVERLAP)
-        behind = Manifold.hull_points(np.array(points))
-        if abs(behind.volume()) < ROUND*r**3: return Manifold.hull_points(np.vstack((points, tip)))    # a flat corner
+        # The sides begin just under the faces. There they first go straight out, or they would leave a film on the faces
+        over = lambda x: x + 4*FINE*r*(((x-at) @ n.T > -4*FINE*r) @ n)
+        points = np.array(points)
+        behind = Manifold.hull_points(points)
+        if abs(behind.volume()) < ROUND*r**3:    # a flat corner
+            return Manifold.hull_points(np.vstack((points, over(points), tip)))
         mesh = behind.to_mesh64()
         verts, tris = np.array(mesh.vert_properties)[:, :3], np.array(mesh.tri_verts).astype(np.int64)
         a, b, c = verts[tris].transpose(1, 0, 2)
@@ -880,7 +884,10 @@ class _Job:
         sides = np.vstack([seen[:, [i, (i+1) % 3]] for i in range(3)])
         inner = {(y, x) for x, y in sides.tolist()}
         outline = [e for e in sides.tolist() if tuple(e) not in inner]
-        tool = _closed_mesh(np.vstack((verts, tip)), np.vstack((seen[:, ::-1], [(x, y, len(verts)) for x, y in outline])))
+        m = len(verts)
+        up = np.where((over(verts) != verts).any(1), m, 0) + np.arange(m)
+        sides = [t for x, y in outline for t in ((x, y, up[y]), (x, up[y], up[x]), (up[x], up[y], 2*m)) if len({*t}) == 3]
+        tool = _closed_mesh(np.vstack((verts, over(verts), tip)), np.vstack((seen[:, ::-1], sides)))
         # If the corner leans so much that a ball lies behind the end of an edge, then the strip begins at the ball
         for h, *_ in around:
             if net.reach[h] < 0: tool = tool.trim_by_plane(-net.way(h), FINE*r - net.reach[h] - at @ net.way(h))
