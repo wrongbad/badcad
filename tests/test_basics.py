@@ -105,7 +105,7 @@ def test_hull_points():
     assert isinstance(solid, Solid) and np.isclose(solid.volume(), 6) and solid.faces.names == ['hull.side']
 
 def test_repr():
-    assert repr(cube(40, 30, 20)) == 'Solid(x 0..40, y 0..30, z 0..20, volume 24000)'
+    assert repr(cube(40, 30, 20)) == 'Solid(x 0..40, y 0..30, z 0..20, volume 24000, 12 triangles)'
     assert repr(square(3, 1, center=True)) == 'Shape(x -1.5..1.5, y -0.5..0.5, area 3)'
     assert repr(cube() - cube()) == 'Solid(empty)' and repr(square() - square()) == 'Shape(empty)'
 
@@ -119,7 +119,7 @@ def test_preview():
     show = 'from badcad import *; print(*(sorted(x._repr_mimebundle_()) for x in (cube(), square())))'
     assert python(hide + show) == "['text/plain'] ['text/plain']"
     text = python(hide + 'from badcad import *; print(cube()._repr_mimebundle_()["text/plain"])')
-    assert 'volume 1)' in text and 'pip install pythreejs' in text
+    assert 'volume 1, 12 triangles)' in text and 'pip install pythreejs' in text
     try: import pythreejs
     except ImportError: return
     assert python(show).count('application/vnd.jupyter.widget-view+json') == 2

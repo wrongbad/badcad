@@ -59,6 +59,7 @@ NAME = 'opencascade'
 
 FUZZ = 1e-5         # mm. Booleans join faces and edges that are this close
 NEARLY = 1e-8, 2e-3 # radians. See _warn_nearly_parallel
+ROUNDED = 3e-6      # how far a matrix may be off a true rotation, as when it was written with 6 decimals
 ARCS = 0.01         # radians. How far arcs may turn away from a free curve, for offset()
 STEPS = 33          # places along an edge where a radius that changes is looked up
 CHORD, TURN = 0.005, 0.1    # mm and radians: how far flats may be off, when something asks for a mesh
@@ -133,8 +134,11 @@ def _measure(how, shape):
     how(shape, p)
     return p
 
-def _volume(shape): return _measure(BRepGProp.VolumeProperties_s, shape).Mass()
-def _area(shape): return _measure(BRepGProp.SurfaceProperties_s, shape).Mass()
+# Without a precision, both can be off by some percent where free curves have many knots
+def _volume(shape): return _measure(lambda s, p: BRepGProp.VolumePropertiesGK_s(s, p, 1e-7, False, True), shape).Mass()
+def _area(shape): return _measure(lambda s, p: BRepGProp.SurfaceProperties_s(s, p, 1e-7, False), shape).Mass()
+
+def _valid(shape): return all(BRepCheck_Analyzer(s).IsValid() for s in _solids(shape))
 
 def _at(p): return np.array((p.X(), p.Y(), p.Z()))
 
@@ -144,7 +148,13 @@ def _transform(shape, m):
     turn = m[:, :3]
     size = abs(np.linalg.det(turn)) ** (1/3)
     if size == 0: return _compound([])
-    if np.allclose(turn @ turn.T, size**2 * np.eye(3), atol=1e-9 * size**2, rtol=0):
+    off = np.abs(turn @ turn.T / size**2 - np.eye(3)).max()
+    if off < ROUNDED:
+        if off > 1e-9:  # the nearest true rotation. Any other matrix turns all faces into free surfaces
+            u, _, v = np.linalg.svd(turn)
+            if abs(size - 1) < ROUNDED: size = 1
+            turn = size * u @ v
+            m = np.column_stack((turn, m[:, 3]))
         t = gp_Trsf()
         t.SetValues(*m.ravel().tolist())
         if np.linalg.det(turn) > 0 and abs(size - 1) < 1e-9: # the same shape in another place
@@ -652,6 +662,7 @@ def _rounded(body, edges, r, kind, sides=None):
     try: api.Build()
     except Exception as e: raise FilletError(f'opencascade could not make this {kind}') from e
     if not api.IsDone(): raise FilletError(f'opencascade could not make this {kind}. Is {"it" if callable(r) else r} too large for the faces beside it?')
+    if not _valid(api.Shape()): raise FilletError(f'opencascade made a broken solid of this {kind}. Try another radius, or solid.meshed()')
     shape, id = _compound(_solids(api.Shape())), Manifold.reserve_ids(1)
     out = Body(shape, _follow(shape, api, [body], (id, STILL, 0)))
     out.new_id = id

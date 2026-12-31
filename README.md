@@ -248,7 +248,7 @@ the same script can build with meshes, or with exact surfaces
 >>> part.edges(plate.faces.top & pin.faces.side)        # a circle, not 64 points
 [EdgePath(circle r 4, closed, length 25.13)]
 >>> part.step('plate.step')
-Solid(x 0..40, y 0..30, z 0..5, volume 5748.67)
+Solid(x 0..40, y 0..30, z 0..5, volume 5748.67, 7 faces)
 >>> [(name, solid.volume()) for name, solid, color in load_step_parts('plate.step')]
 [('part 1', 5748.67...)]
 >>> engine('manifold')
@@ -265,6 +265,9 @@ if unsure, stay with `manifold`. it can make threads, any hull, and the rounded 
 
 results and mistakes are text. to look at it, `part.png('lid.png')` needs no jupyter either
 
+in a long script, `print(part)` now and then. a cut that misses, or takes away everything, is no error, but the size, volume
+and triangle count show it
+
 ```pycon
 >>> lid  = cube(40, 30, 8)
 >>> post = cylinder(d=10, h=20).move(20, 15)
@@ -275,7 +278,7 @@ Traceback (most recent call last):
 badcad.names.NameNotFound: there is no faces.sides in the solid it was picked from. That has: cylinder.bottom, cylinder.side, cylinder.top
 >>> part = (lid + post - hole).fillet(lid.faces.top & post.faces.side, 2)
 >>> part
-Solid(x 0..40, y 0..30, z 0..20, volume 10382.3)
+Solid(x 0..40, y 0..30, z 0..20, volume 10382.3, 2572 triangles)
 >>> part.genus()         # holes that go right through. there should be one
 0
 >>> hole = cylinder(d=4, h=60, center=True).move(20, 15)
@@ -283,7 +286,7 @@ Solid(x 0..40, y 0..30, z 0..20, volume 10382.3)
 >>> part.genus()
 1
 >>> part.stl('lid.stl')
-Solid(x 0..40, y 0..30, z 0..20, volume 10319.6)
+Solid(x 0..40, y 0..30, z 0..20, volume 10319.6, 2576 triangles)
 ```
 
 # credits

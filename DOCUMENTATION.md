@@ -52,16 +52,18 @@ bracket = square(30, 10).offset(2, 'round').extrude(4).move(z=10)
 
 Jupyter: a `Solid` or a `Shape` that is the last value of a cell shows as a 3D preview. This needs the `jupyter` extra. Without it, the cell shows the text below.
 
-Text: `repr()` gives the bounding box and the volume or the area.
+Text: `repr()` gives the bounding box and the volume or the area. For a solid it also gives the number of triangles, or of faces with the `opencascade` engine.
 
 ```pycon
 >>> cube(40, 30, 20)
-Solid(x 0..40, y 0..30, z 0..20, volume 24000)
+Solid(x 0..40, y 0..30, z 0..20, volume 24000, 12 triangles)
 >>> square(3, 1, center=True)
 Shape(x -1.5..1.5, y -0.5..0.5, area 3)
 >>> cube() - cube()
 Solid(empty)
 ```
+
+In a long script, `print(part)` after the main steps. An operation that removes everything, or nothing, is not an error, but you can see it there.
 
 Faces: a solid knows the names of its faces, and finds them again in every part that is made from it. Refer to [Faces and edges](#faces-and-edges).
 
@@ -493,6 +495,8 @@ A warp moves only the vertices. First use `refine_to_length()`, so that there ar
 | `bounding_box()` | `(xmin, ymin, zmin, xmax, ymax, zmax)` |
 | `volume()` | the volume. `get_volume()` is the old name. |
 | `surface_area()` | the surface area. `get_surface_area()` is the old name. |
+| `slice(z=0)` | the cut at the height `z`, as a `Shape`. This is the same as `cross_section(solid, z)`. |
+| `mesh_arrays()` | the mesh as two numpy arrays: the vertices (N×3, float64) and the vertex indices of each triangle (M×3) |
 | `genus()` | the number of through holes. A cube is 0, and a ring is 1. For more than one body, add the number of bodies minus 1. |
 | `is_empty()` | `True` if the solid has no material |
 | `num_vert()` | the number of vertices |
@@ -809,7 +813,7 @@ Rolls a ball of radius `r` along the edges that `query` finds. Inside edges are 
 Faces(fillet.side)
 >>> box = cube(40, 30, 20)
 >>> box.fillet(box.faces.sharp(), 3)
-Solid(x 0..40, y 0..30, z 0..20, volume 23336.9)
+Solid(x 0..40, y 0..30, z 0..20, volume 23336.9, 3980 triangles)
 ```
 
 Give all edges that meet at a corner in one call, for example `part.fillet(a | b | c, 2)`. Then the corner is round too.
@@ -945,9 +949,18 @@ To make a hole with a thread, subtract a rod that is slightly larger than the sc
 
 ## Solids from data
 
-### `mesh(verts, tris, merge=True)`
+### `mesh(verts, tris, merge=True, check=True, dtype=np.float64)`
 
-Returns a solid from an N×3 array of points and an M×3 array of point indices. `merge=True` first joins points in the same position. A mesh that is not closed raises `ValueError`.
+Returns a solid from an N×3 array of points and an M×3 array of point indices. A mesh that is not closed raises `ValueError`.
+
+- `merge=True` first joins points in the same position. Thus a mesh with its own points for each triangle, as in STL, closes.
+- `check=True` turns over a mesh that winds clockwise (seen from outside). `check=False` keeps the winding as it is, and does not calculate the volume.
+- `dtype=np.float32` keeps the points in single precision, as STL files do. Any `dtype` but `np.float32` and `np.float64` raises `ValueError`.
+
+```python
+verts, tris = part.mesh_arrays()
+copy = mesh(verts, tris)
+```
 
 ### `level_set(sdf, bounds, edge_length, level=0, tolerance=-1)`
 

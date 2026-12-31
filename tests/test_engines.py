@@ -133,6 +133,7 @@ def test_two_distances():
 
 def test_no_triangles_until_asked():
     part, plate, _ = drilled()
+    assert repr(part) == 'Solid(x 0..40, y 0..30, z 0..5, volume 5748.67, 7 faces)'
     for ask in (lambda: part.num_tri(), lambda: part.warp(lambda p: p), lambda: part.faces.top.triangles, lambda: part.project(),
                 lambda: hull(cylinder(3, 3), sphere(3).move(9))):
         with pytest.raises(EngineError): ask()
@@ -156,3 +157,32 @@ def test_warns_where_opencascade_goes_wrong():
     with warnings.catch_warnings():
         warnings.simplefilter('error')
         assert (a & tilted(0)).volume() == pytest.approx((a & tilted(.01)).volume(), rel=1e-2)
+
+def test_measures_of_free_curves():
+    a = np.linspace(0, 2*pi, 54, endpoint=False)
+    r = 100 + 15*np.sin(5*a) + 6*np.sin(11*a)
+    points = np.stack((r*np.cos(a), r*np.sin(a)), 1)
+    star = polygon([spline([*points, points[0]])])
+    x, y = star.to_polygons()[0].T
+    area = abs(x @ np.roll(y, -1) - y @ np.roll(x, -1)) / 2
+    assert star.area() == pytest.approx(area, rel=1e-4)
+    assert star.extrude(100).volume() == pytest.approx(100*area, rel=1e-4)
+    assert near(cylinder(10, 10).scale(1, 2, 1).volume(), 500*pi)
+
+def test_broken_fillets_are_errors():
+    # opencascade says that these are done, but what it makes is not a closed solid
+    box, post = cube(20, 20, 20, center=True), conic(30, r1=6.2, r2=4.6).rotate(14, 8).move(-3.3, -5.2)
+    with pytest.raises(badcad.FilletError): (box + post).fillet(box.faces.top & post.faces.side, 3.8)
+    pin = cylinder(30, r=5.3).rotate(15, -20).move(-2, 4.7)
+    with pytest.raises(badcad.FilletError): (box - pin).fillet(box.faces.top & pin.faces.side, 2.5)
+
+def test_rounded_matrices_keep_round_faces():
+    c, s = np.cos(pi/6), np.sin(pi/6)
+    turn = np.array([[c, -s, 0, 1], [s, c, 0, 2], [0, 0, 1, 3]])
+    for digits in (6, 8, 15):
+        for size in (1, 2):
+            m = turn.round(digits) * [size, size, size, 1]
+            wall, = cylinder(10, 6).transform(m).faces.cylinder.side.surfaces
+            assert wall['kind'] == 'cylinder' and wall['radius'] == pytest.approx(3*size, rel=1e-5)
+    squashed, = cylinder(10, 6).scale(1, 1.001, 1).faces.cylinder.side.surfaces
+    assert squashed['kind'] == 'curved'

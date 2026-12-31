@@ -133,7 +133,8 @@ class Solid:
 
     def __repr__(self):
         if self.is_empty(): return 'Solid(empty)'
-        return f'Solid({_range("xyz", self.bounding_box())}, volume {self.volume():.6g})'
+        parts = f'{self.num_tri()} triangles' if self.engine == 'manifold' else f'{self.manifold.faces.Extent()} faces'
+        return f'Solid({_range("xyz", self.bounding_box())}, volume {self.volume():.6g}, {parts})'
 
     def _repr_mimebundle_(self, **kwargs):
         if self.is_empty():
@@ -234,6 +235,18 @@ class Solid:
     # old names
     get_surface_area = surface_area
     get_volume = volume
+
+    def slice(self, z=0):
+        """The cut of the solid at height z, as a Shape. The same as
+        cross_section(solid, z)."""
+        return cross_section(self, z)
+
+    def mesh_arrays(self):
+        """The triangle mesh of the solid as two numpy arrays, for mesh() or
+        other libraries: the vertex positions (N, 3) in 64-bit precision, and
+        the vertex indices of each triangle (M, 3)."""
+        m = self.meshed().manifold.to_mesh64()
+        return np.array(m.vert_properties)[:, :3], np.array(m.tri_verts)
 
     def hull(self, *others):
         return hull(self, *others)
@@ -903,25 +916,33 @@ def threads(d=8, h=8, pitch=1, depth_ratio=0.6, trap_scale=1, starts=1, fn=0, pi
     return m if lefty else m.mirror(x=1)
 
 
-def mesh(verts, tris, merge=True):
+def mesh(verts, tris, merge=True, check=True, dtype=np.float64):
     """A Solid from a triangle mesh: verts is an (N, 3) array of points and
     tris an (M, 3) array of vertex indices.
 
     With merge=True, vertices at the same position are joined first, so a
     mesh with duplicate vertices (one set for each triangle, as in STL)
-    still closes. If the triangles wind clockwise (seen from outside), the
-    winding is turned over. Raises ValueError if the mesh is not a closed
-    manifold."""
-    v = np.ascontiguousarray(np.asarray(verts, dtype=np.float64)[:, :3])
-    t = np.ascontiguousarray(np.asarray(tris, dtype=np.uint64))
-    m = manifold3d.Mesh64(vert_properties=v, tri_verts=t)
+    still closes. A mesh that is not a closed manifold raises ValueError.
+    With check=True, a mesh that winds clockwise (seen from outside) is
+    turned over. check=False keeps the winding as it is, and does not
+    calculate the volume. dtype=np.float32 stores the points in single
+    precision, as STL files do."""
+    if np.dtype(dtype) == np.float32:
+        make, ttype = manifold3d.Mesh, np.uint32
+    elif np.dtype(dtype) == np.float64:
+        make, ttype = manifold3d.Mesh64, np.uint64
+    else:
+        raise ValueError(f'{dtype=}: use np.float32 or np.float64')
+    v = np.array(np.asarray(verts, dtype=dtype)[:, :3], order="C")
+    t = np.array(tris, dtype=ttype, order="C")
+    m = make(vert_properties=v, tri_verts=t)
     if merge:
         m.merge()
     solid = Manifold(m)
     if solid.status() != manifold3d.Error.NoError:
         raise ValueError(f'mesh is not a closed manifold: {solid.status().name}')
-    if solid.volume() < 0:
-        m = manifold3d.Mesh64(vert_properties=v, tri_verts=np.ascontiguousarray(t[:, ::-1]))
+    if check and solid.volume() < 0:
+        m = make(vert_properties=v, tri_verts=np.ascontiguousarray(t[:, ::-1]))
         if merge:
             m.merge()
         solid = Manifold(m)
