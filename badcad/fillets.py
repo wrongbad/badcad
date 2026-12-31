@@ -164,12 +164,16 @@ class _Net:
         slim = width < job.uneven
         level = (self.n[own]*self.n[across]).sum(1)
         same = s.surface[own] == s.surface[across]
-        fold = same & (slim[own] | slim[across])
+        # A slim facet is only a fold on its long sides. It ends at its short sides, and those can be edges
+        shallow = np.zeros(len(own), bool)
+        h = np.flatnonzero(same & slim[own])
+        shallow[h] = self._depth(h) < job.uneven
+        fold = same & (shallow | shallow[self.twin])
         self.chosen = mask | mask[self.twin]
         self.wall = (level < job.sharp) & ~fold | self.chosen
         # and so is a crease inside one face that is no deeper than that at r from it
-        shallow = np.sqrt(1 - min(1, job.uneven/r)**2)
-        self.crease = (level < np.where(same, min(shallow, PARALLEL), PARALLEL)) & ~fold
+        flat = np.sqrt(1 - min(1, job.uneven/r)**2)
+        self.crease = (level < np.where(same, min(flat, PARALLEL), PARALLEL)) & ~fold
         inward = np.cross(self.n[across], self.P[self.start] - self.P[self.end])
         self.convex = (self.n[own]*inward).sum(1) < 0
         self.at = {}
@@ -179,6 +183,20 @@ class _Net:
         self.next_to = {}
         for (f, g), hs in self.shared.items():
             if not all(self.wall[h] for h in hs): self.next_to.setdefault(f, []).append(g)
+
+    def _depth(self, hs):
+        """How far the facet of each half edge goes away from that edge"""
+        order = np.argsort(self.facet, kind='stable')
+        f, sorted_ = self.facet[hs//3], self.facet[order]
+        first, count = np.searchsorted(sorted_, f), np.searchsorted(sorted_, f, side='right') - np.searchsorted(sorted_, f)
+        which = np.repeat(np.arange(len(hs)), count)
+        tri = order[np.repeat(first - np.cumsum(count) + count, count) + np.arange(count.sum())]
+        at, along = self.P[self.start[hs]], _units(self.P[self.end[hs]] - self.P[self.start[hs]])
+        x = self.P[self.T[tri]] - at[which][:, None]
+        x = x - (x*along[which][:, None]).sum(2)[..., None]*along[which][:, None]
+        far = np.zeros(len(hs))
+        np.maximum.at(far, which, np.linalg.norm(x, axis=2).max(1))
+        return far
 
     def _follow_creases(self):
         """Where the chosen edges turn a corner, a shallow crease that runs into it ends a face too"""
@@ -424,21 +442,40 @@ class _Job:
 
     def rest_of(self, part, net, done, new):
         """The chosen edges that are still to do, in a part where some are done"""
-        def pairs(net, hs):
+        def sides(net):
             who = _identity(net.s)
-            a = [who[i] for i in net.s.surface[np.arange(len(net.twin))//3]]
-            return [frozenset((a[h], a[net.twin[h]])) for h in hs]
-        want = set(pairs(net, np.flatnonzero(net.chosen & ~(done | done[net.twin]))))
+            own = [who[i] for i in net.s.surface[np.arange(len(net.twin))//3]]
+            return own, [own[t] for t in net.twin]
+        done = done | done[net.twin]
+        own, across = sides(net)
+        want = {frozenset((own[h], across[h])) for h in np.flatnonzero(net.chosen & ~done)}
         s = _names.Surfaces(new.manifold, new.names)
         old = _names.Named(part)._mask(s, new)
         plain = _Net(new, np.zeros(len(s.half_edges[0]), bool), self)
-        left = np.array([x in want for x in pairs(plain, range(len(plain.twin)))]) & plain.wall
-        # and the short edges round the new fillets, that join two of the rest
-        fresh = ~old[np.arange(len(left))//3] | ~old[plain.twin//3]
-        seen = set(np.r_[plain.start[left], plain.end[left]].tolist())
+        a, b = sides(plain)
+        left = np.array([frozenset(x) in want for x in zip(a, b)]) & plain.wall
+
+        # and the short edges round the new fillets. Such an edge turns a corner on one face, from the edge with another
+        # face to the edge with a third, where those two met in an edge that is done. The seams along a new fillet also
+        # go from one of the rest to another, but not between two such faces
+        met = set()
+        for v in {int(v) for v in net.start[done]}:
+            groups = []
+            for h in net.at[v]:
+                if not done[h]: continue
+                pair = {own[h], across[h]}
+                groups = [g for g in groups if not g & pair] + [pair.union(*(g for g in groups if g & pair))]
+            met |= {frozenset(g) for g in groups}
         now = _Net(new, left, self)
-        for h in np.flatnonzero(now.wall & fresh & ~left).tolist():
-            if now.wall_ends[h] and now.wall_ends[h] <= seen: left[h] = True
+        def joins(h, faces):
+            """Whether it goes on one face from the edge with one of these faces to the edge with another"""
+            ends = [{(x, y) for i in now.at[v] if left[i] for x, y in ((a[i], b[i]), (b[i], a[i])) if y in faces}
+                for v in now.wall_ends[h]]
+            both = set.intersection(*({x for x, _ in e} for e in ends)) if ends else ()
+            return any(len({y for e in ends for z, y in e if z == x}) >= min(2, len(faces)) for x in both)
+        fresh = ~old[np.arange(len(left))//3] | ~old[plain.twin//3]
+        found = [h for h in np.flatnonzero(plain.wall & fresh & ~left).tolist() if any(joins(h, faces) for faces in met)]
+        left[found] = True
         return left
 
     # the ends of an edge
@@ -720,15 +757,23 @@ class _Job:
         for x, y in zip(gaps, gaps[1:]):
             inside = [[w for w in found if x < w[0] and w[1] < y] for found in events]
             if any(inside): turns += self.trace(net, *inside, sign, many, tan)
-        # A ball as large as the face it goes round stays in place, or goes backwards. Then it has no creases to follow
-        if closed and any(max(i) - min(i) >= n for i in ([i for w in q['a']+q['b'] for i in w[:2]] for q in turns)): return slices
-
         def on_crease(w, c):    # the point of the crease that is nearest to the ball
             h = net.shared[w[2], w[3]]
             a = net.P[net.start[h]]
             d = net.P[net.end[h]] - a
             x = a + d*_along(a, d, c)[:, None]
             return x[np.linalg.norm(x-c, axis=1).argmin()]
+        # A ball as large as the round face that it goes along stays in place there, or goes backwards, while its line of
+        # contact goes on. If a whole slice would fit in between, then one slice is not enough for the turn
+        moving = []
+        for q in turns:
+            x = np.array([on_crease(w, q['c']) for w in q['a'] or q['b']])
+            if q['a'] and q['b'] or np.linalg.norm(x - x[:, None], axis=2).max() <= 2*self.step: moving.append(q)
+            else:
+                seen = [i for w in q['a']+q['b'] for i in w[:2]]
+                plain |= set(range(min(seen), max(seen)+1))
+        turns = moving
+
         nodes, key = [], -np.inf
         for q in turns:
             seen, c = [i for w in q['a']+q['b'] for i in w[:2]], q['c']

@@ -3,7 +3,7 @@ import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 import numpy as np
 from badcad import *
-from badcad import fillets
+from badcad import fillets, names
 try: import pytest
 except ImportError: pytest = None
 
@@ -32,6 +32,26 @@ def shape(solid):
     n = len(solid.manifold.decompose())
     return n, solid.manifold.genus() + n - 1
 
+def fins(solid, r, wide=.01):
+    """
+    Where the surface folds straight back on itself, as at the rim of a fin or a crack that is thinner than paper. These
+    have no volume, so nothing else notices them. Where a ball meets the strips there are folds too, but narrower than
+    `wide` radii, and far too shallow to see
+    """
+    s = names.Surfaces(solid.manifold, solid.names)
+    corners = s.verts[s.tris]
+    sides = np.linalg.norm(corners - np.roll(corners, 1, 1), axis=2).max(1)
+    area = np.linalg.norm(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]), axis=1)
+    broad = area > wide*r*sides
+    start, _, _, left, right, ok = s.half_edges
+    back = ok & broad[left] & broad[right] & ((s.normals[left]*s.normals[right]).sum(1) < -.9)
+    return s.verts[start[back]]
+
+def no_fins(solid, r, wide=.01):
+    found = fins(solid, r, wide)
+    assert not len(found), f'{len(found)//2} folds, as at {found[0].round(3)}'
+    return solid
+
 def rounded(part, query, r, change=None, within=.02, how='fillet', **choices):
     """The part with a fillet, that did not change in any other way"""
     new = getattr(part, how)(query, r, **{'fn': 64, **choices})
@@ -52,6 +72,20 @@ def ring(R, r, out):
     """The volume of an inside fillet round a post with radius R (out=1), or of the rim that is cut off it (out=-1)"""
     x = (np.arange(4000) + .5)/4000*r
     return float(np.sum((r - np.sqrt(r*r - (r-x)**2))*2*np.pi*(R + out*x)))*r/4000
+
+def layers(r, area, flat=False):
+    """
+    The volume of the r beside a flat face, where all edges round that face were done. `area` is that of a layer whose
+    walls stand back by a given distance
+    """
+    x = (np.arange(4000) + .5)/4000*r
+    back = x if flat else r - np.sqrt(r*r - x*x)
+    return float(sum(area(b) for b in back))*r/4000
+
+def plan(a, b, r, back, flat=False):
+    """The area of an a x b rectangle with corners done by r, and then with all its walls moved out by `back`"""
+    if flat: return (a + 2*back)*(b + 2*back) - 2*(r + (2 - 2**.5)*back)**2
+    return (a + 2*back)*(b + 2*back) - (4 - np.pi)*(r + back)**2
 
 def outline(points, h):
     """A post with this outline"""
@@ -122,12 +156,45 @@ def test_inside_and_outside_edges_at_one_corner():
     new = part.fillet(foot | part.faces(boss.faces).sharp(), 2, fn=64)
     assert shape(new) == (1, 0) and new.bounding_box() == part.bounding_box()
 
+def test_a_block_on_a_plate():
+    """All round a block: the uprights go first, and then the foot and the rim run round them"""
+    plate, boss = cube(40, 30, 6), cube(16, 12, 14).move(12, 9, 0)
+    part = plate + boss
+    edges = plate.faces.top & boss.faces | part.faces(boss.faces).sharp()
+    for how, flat in (('fillet', False), ('chamfer', True)):
+        for r in (1, 2, 2.5):
+            for fn in (64, 128):
+                new = no_fins(getattr(part, how)(edges, r, fn=fn), r)
+                want = (layers(r, lambda b: plan(16, 12, r, b, flat), flat) + layers(r, lambda b: plan(16, 12, r, -b, flat), flat)
+                    + (8 - 2*r)*plan(16, 12, r, 0, flat) - 16*12*8)
+                assert shape(new) == (1, 0)
+                assert np.isclose(volume(new) - volume(part), want, rtol=.006), (how, r, fn, volume(new) - volume(part), want)
+
+def test_all_edges_of_a_pocket():
+    """The same from inside: the ball stays in place in the corners of the floor"""
+    box, r = cube(40, 30, 20), 2
+    part = box - cube(20, 16, 10).move(10, 7, 10)
+    for how, flat in (('fillet', False), ('chamfer', True)):
+        for fn in (64, 128):
+            new = no_fins(getattr(part, how)(part.faces.sharp(), r, fn=fn), r, .02)
+            outside = volume(getattr(box, how)(box.faces.sharp(), r, fn=fn))
+            hole = (layers(r, lambda b: plan(20, 16, r, b, flat), flat) + layers(r, lambda b: plan(20, 16, r, -b, flat), flat)
+                + (10 - 2*r)*plan(20, 16, r, 0, flat))
+            assert shape(new) == (1, 0)
+            assert np.isclose(outside - volume(new), hole, rtol=1e-3), (how, fn, outside - volume(new), hole)
+
+def test_a_star_with_uneven_corners():
+    star = polygon([(0, 0), (20, -12), (14, 4), (22, 20), (4, 14), (-12, 22), (-4, 5)]).extrude(12)
+    for how in ('fillet', 'chamfer'):
+        new = no_fins(getattr(star, how)(star.faces.sharp(), 1, fn=64), 1, .03)    # wider, as its corners are more acute
+        assert shape(new) == (1, 0) and volume(new) < volume(star)
+
 def test_all_edges_of_an_l_plate():
     """An inside edge that ends in outside edges"""
     plate = polygon([[0, 0], [30, 0], [30, 12], [12, 12], [12, 25], [0, 25]]).extrude(10)
     for r, change in ((1, -54.41), (2, -210.8), (4, -788.4)):
         for part in (plate, plate.rotate(20, 30, 40)):
-            new = part.fillet(part.faces.sharp(), r, fn=64)
+            new = no_fins(part.fillet(part.faces.sharp(), r, fn=64), r)
             assert shape(new) == (1, 0)
             assert np.isclose(volume(new) - volume(part), change, rtol=1e-3), (r, volume(new) - volume(part))
 
@@ -195,7 +262,7 @@ def test_fillets_that_just_touch():
 def test_pipes():
     for r1, r2, r, change in ((10, 10, 2, 21.52), (10, 10, 5, 132.1), (10, 6, 2, 17.3), (10, 6, 5, 105.6), (10, 9.9, 5, 132.2), (10, 9.5, 2, 21.06)):
         part, joint = pipes(r1, r2)
-        rounded(part, joint, r, change)
+        no_fins(rounded(part, joint, r, change), r)
 
 def test_equal_pipes_are_smooth():
     """The fillet runs out to nothing on both sides, and never dips below the pipes"""
@@ -209,10 +276,10 @@ def test_equal_pipes_are_smooth():
 def test_round_on_round():
     ball = sphere(r=9, fn=48)
     other = sphere(r=7, fn=40).rotate(10, 20, 30).move(11, 1, .5)
-    rounded(ball + other, ball.faces & other.faces, 2)
+    no_fins(rounded(ball + other, ball.faces & other.faces, 2), 2)
     pipe = cylinder(r=10, h=60, center=True, fn=64)
     ball = sphere(r=7, fn=48).rotate(12, 7, 0).move(10.5, 0, .7)
-    rounded(pipe + ball, pipe.faces.side & ball.faces, 2)
+    no_fins(rounded(pipe + ball, pipe.faces.side & ball.faces, 2), 2)
     cone = conic(h=30, r1=8, r2=4, fn=50).rotate(y=90)
     rounded(pipe + cone, pipe.faces.side & cone.faces.side, 2)
 
@@ -269,7 +336,7 @@ def test_chamfer_of_round_faces():
 
 def test_chamfer_of_uneven_corners():
     plate = polygon([[0, 0], [30, 0], [30, 12], [12, 12], [12, 25], [0, 25]]).extrude(10)
-    new = plate.chamfer(plate.faces.sharp(), 2)
+    new = no_fins(plate.chamfer(plate.faces.sharp(), 2), 2)
     assert shape(new) == (1, 0) and volume(new) < volume(plate)
     rng = np.random.default_rng(1)
     for n in (3, 4, 5, 6):
