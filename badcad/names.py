@@ -737,6 +737,8 @@ class Edges:
     a | b           the edges of both
     a.near(x,y,z)   only the one path that is nearest to a point
     """
+    _has_sides = False      # whether it says which of the two faces is the first
+
     def __or__(self, other):
         return _BothEdges(self, other) if isinstance(other, Edges) else NotImplemented
 
@@ -756,6 +758,8 @@ class Edges:
 
 
 class _Touching(Edges):
+    _has_sides = True
+
     def __init__(self, a, b):
         self._a, self._b = a, b
 
@@ -794,6 +798,7 @@ class _Sharp(Edges):
 class _BothEdges(Edges):
     def __init__(self, a, b):
         self._a, self._b = a, b
+        self._has_sides = a._has_sides and b._has_sides
 
     def _text(self):
         return f'({self._a._text()} | {self._b._text()})'
@@ -807,6 +812,7 @@ class _BothEdges(Edges):
 class _NearEdge(Edges):
     def __init__(self, edges, point):
         self._edges, self._point = edges, point
+        self._has_sides = edges._has_sides
 
     def _text(self):
         return f'{self._edges._text()}.near{self._point}'

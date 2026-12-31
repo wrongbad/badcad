@@ -798,8 +798,9 @@ Pictures of many cases are in [docs/fillets.md](docs/fillets.md).
 
 Rolls a ball of radius `r` along the edges that `query` finds. Inside edges are filled, and outside edges are cut. The faces beside an edge can be flat, round, or free-form. The new faces are `fillet.side`.
 
+- `r`: a number, or a function that gives the radius at a point `(x, y, z)` of the edge.
 - `sharp`: bends of more than `sharp` degrees are edges, where a face or a run of edges ends. Smaller bends are a round face that is made of flats. For a real octagon, use less than 45.
-- `uneven`: folds within a face that are not deeper than this are only an uneven face. The default is `r/10`.
+- `uneven`: folds within a face that are not deeper than this are only an uneven face. The default is `r/10`, for the smallest `r`.
 - `fn` is the number of segments for a full circle.
 
 ```pycon
@@ -813,6 +814,16 @@ Solid(x 0..40, y 0..30, z 0..20, volume 23336.9)
 
 Give all edges that meet at a corner in one call, for example `part.fillet(a | b | c, 2)`. Then the corner is round too.
 
+A function makes a radius that changes along the edge:
+
+```pycon
+>>> edge = box.faces.top & box.faces.front
+>>> box.fillet(edge, lambda p: 2 + p[0]/10)
+Solid(x 0..40, y 0..30, z 0..20, volume 23850.3)
+```
+
+The ball in a round corner has the radius that the function gives at the corner itself. The radius along each edge starts to change where the ball ends.
+
 ### `Solid.chamfer(query, r, sharp=40, uneven=None, fn=0)`
 
 The same as `fillet()`, but with a flat in place of the arc. The new faces are `chamfer.side`. The flat goes between the two places where the ball touches the faces. Thus the size of the cut depends on the angle of the edge. It is `r / tan(angle/2)`:
@@ -821,6 +832,17 @@ The same as `fillet()`, but with a flat in place of the arc. The new faces are `
 |---|---|---|---|---|
 | Cuts back | 1.73 r | r | 0.58 r | 0.41 r |
 
+For a flat that is not the same on both sides, give two distances from the edge. The first is on the faces of `a` in `a & b`. The second is on the faces of `b`:
+
+```pycon
+>>> box.chamfer(box.faces.top & box.faces.front, (5, 2))
+Solid(x 0..40, y 0..30, z 0..20, volume 23800)
+>>> box.chamfer(box.faces.top & box.faces.front, lambda p: (5, 2 + p[0]/10))
+Solid(x 0..40, y 0..30, z 0..20, volume 23599.5)
+```
+
+`a.sharp()` does not tell which face is the first, so there the two distances must be equal. The opencascade engine makes no chamfers that change along an edge.
+
 ### Errors
 
 | Error | Cause |
@@ -828,6 +850,7 @@ The same as `fillet()`, but with a flat in place of the arc. The new faces are `
 | `FilletError` (a `ValueError`) | there is no such fillet or chamfer |
 | `NameNotFound` | the query finds no edges |
 | `TypeError` | the query is for faces. Use `a & b` or `a.sharp()`. |
+| `TypeError` | two distances for a fillet, or for a query that has no first face |
 | `ValueError` | `r` is not more than 0 |
 
 A radius that is too large for the part is not always an error. It can cut through the part, the same as a boolean operation. Compare `volume()` and `bounding_box()` before and after.

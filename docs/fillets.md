@@ -112,6 +112,15 @@ rough = (big + small).refine_to_length(2.5).warp_batch(crumple)
 | ![teardrop](../img/fillets/drop.png) | ![swept bar](../img/fillets/snake.png) | ![crumpled pipes](../img/fillets/crumpled.png) |
 | `(base + drop).fillet(base.faces.top & drop.faces.side, 3)` | `(base + snake).fillet(base.faces.top & snake.faces, 2)` | `rough.fillet(big.faces.side & small.faces.side, 2)` |
 
+## a radius that changes
+
+`r` can be a function of the place `p` on the edge
+
+| from end to end | round a post | all edges |
+|---|---|---|
+| ![ramp](../img/fillets/ramp.png) | ![wavy foot](../img/fillets/wave.png) | ![all edges, larger at the top](../img/fillets/grow.png) |
+| `box.fillet(f.top & f.front, lambda p: 2 + p[0]/5)` | `stand.fillet(foot, lambda p: 5 + 2.5*np.sin(3*np.arctan2(p[1], p[0])))` | `box.fillet(f.sharp(), lambda p: 1 + p[2]/4)` |
+
 ## edge or round?
 
 bends of more than `sharp` degrees are edges, 40 by default. this post has 8 flats, so it bends by 45
@@ -131,6 +140,13 @@ post = cylinder(d=20, h=16, fn=8)
 |---|---|---|
 | ![box](../img/fillets/chamferbox.png) | ![pipes](../img/fillets/chamferpipes.png) | ![pyramid](../img/fillets/chamferpyramid.png) |
 | `box.chamfer(f.sharp(), 4)` | `(pipe + b20).chamfer(pipe.faces & b20.faces, 4)` | `pyramid.chamfer(pyramid.faces.sharp(), 2)` |
+
+two distances give a flat that is not the same on both sides. the first is on the face that comes first in the query
+
+| more on top | foot of a post | rim of a post, with a function |
+|---|---|---|
+| ![two distances](../img/fillets/uneven.png) | ![foot](../img/fillets/skirt.png) | ![rim](../img/fillets/crown.png) |
+| `box.chamfer(f.top & f.front, (12, 5))` | `stand.chamfer(foot, (8, 4))` | `stand.chamfer(rim, lambda p: (3, 5 + p[0]/2))` |
 
 ## limits
 

@@ -57,6 +57,7 @@ TILES = {
     'bean': {}, 'beanhole': dict(tilt=45), 'lean': {}, 'drop': dict(turn=40, tilt=35), 'snake': dict(tilt=40), 
     'crumpled': dict(turn=30, tilt=20, at=(7, 0, 0), span=42, crease=80),
     'sharp30': dict(tilt=35), 'sharp50': dict(tilt=35), 'chamferbox': {}, 'chamferpyramid': dict(tilt=35),
+    'ramp': {}, 'wave': dict(tilt=35), 'grow': {}, 'uneven': {}, 'skirt': dict(tilt=22), 'crown': dict(tilt=22),
 }
 
 

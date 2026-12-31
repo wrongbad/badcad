@@ -57,7 +57,7 @@ def rounded(part, query, r, change=None, within=.02, how='fillet', **choices):
     new = getattr(part, how)(query, r, **{'fn': 64, **choices})
     assert shape(new) == shape(part), f'pieces and tunnels went from {shape(part)} to {shape(new)}'
     more, less = (new.manifold - part.manifold).volume(), (part.manifold - new.manifold).volume()
-    assert min(more, less) < 1e-4*r**3, f'it added {more} and also removed {less}'
+    assert min(more, less) < 1e-4*(r if isinstance(r, (int, float)) else 1)**3, f'it added {more} and also removed {less}'
     assert max(more, less) > 0, 'nothing changed'
     if change is not None:
         assert abs(more - less - change) < within*abs(change), f'changed by {more - less:.4f}, not {change:.4f}'
@@ -572,6 +572,81 @@ def test_long_edges_need_few_slices():
             assert shape(new) == shape(same)
 
 
+# a size that changes along the edge, and two distances
+
+def test_radius_that_changes():
+    """The radius can be a function of the place on the edge"""
+    box = cube(40, 30, 20)
+    edge = box.faces.top & box.faces.front
+    rounded(box, edge, lambda p: 2 + p[0]*6/40, -CORNER*40*(8*8 + 8*2 + 2*2)/3, .003, fn=128)
+    rounded(box, edge, lambda p: 3.5 + 1.5*np.sin(p[0]*np.pi/10), -CORNER*40*(3.5**2 + 1.5**2/2), .003, fn=128)
+    same = rounded(box, box.faces.sharp(), lambda p: 3)
+    assert abs(volume(same) - volume(rounded(box, box.faces.sharp(), 3))) < 1e-6
+
+    plate, post = cube(60, 60, 6, center=True), cylinder(r=10, h=20, fn=128)
+    radius = lambda p: 4 + 2*np.cos(2*np.arctan2(p[1], p[0]))
+    turn = np.arange(720)*np.pi/360
+    change = np.mean([ring(10, 4 + 2*np.cos(2*t), 1) for t in turn])
+    no_fins(rounded(plate + post, plate.faces.top & post.faces.side, radius, change, .003, fn=128), 2)
+    hole = cylinder(r=10, h=20, center=True, fn=128)
+    no_fins(rounded(plate - hole, plate.faces.top & hole.faces.side, radius, -change, .003, fn=128), 2)
+
+def test_radius_that_changes_on_two_round_faces():
+    """It lies between the fillets of the smallest and the largest radius"""
+    outside = lambda a, b: (a.manifold - b.manifold).volume()
+    for r1, r2 in ((10, 6), (8, 8)):
+        part, joint = pipes(r1, r2)
+        for radius in (lambda p: 2 + p[1]/10, lambda p: 2 + .5*np.sin(3*np.arctan2(p[2], p[1]))):
+            new = no_fins(rounded(part, joint, radius), 2)
+            least, most = (part.fillet(joint, r, fn=64) for r in (2 - r2/10, 2 + r2/10))
+            assert outside(least, new) < .01 and outside(new, most) < .01
+            assert volume(least) + 1 < volume(new) < volume(most) - 1
+
+def test_corners_where_the_radius_changes():
+    """The ball in a corner has the radius of that corner"""
+    box = cube(20, 20, 20)
+    for how in ('fillet', 'chamfer'):
+        new = rounded(box, box.faces.sharp(), lambda p: 2 + p[2]/10, how=how)
+        if how == 'fillet': no_fins(new, 4, .02)
+        for r, side, off in ((2, -1, -1.99), (4, 1, 16.01)):
+            same = rounded(box, box.faces.sharp(), r, how=how)
+            a, b = (x.trim_by_plane(z=side, offset=off).manifold for x in (new, same))
+            assert (a - b).volume() + (b - a).volume() < 1e-2, (how, r)
+    block, plate = square(20, 16, center=True).extrude(14), cube(60, 60, 6, center=True)
+    no_fins(rounded(plate + block, plate.faces.top & block.faces.side, lambda p: 3 + p[0]/10), 2)
+
+def test_two_distances():
+    """The first is on the faces of a in a & b, and the second on those of b"""
+    box = cube(40, 30, 20)
+    f = box.faces
+    for edge, high in ((f.top & f.front, False), (f.front & f.top, True)):
+        assert flattened(box, edge, (5, 2), -40*5, 1e-6).contains((20, 3, 19.5)) == high
+    flattened(box, f.top & f.front, lambda p: (5 + p[0]/20, 2 + p[0]/50), -40*(5*2 + 6*2.4*4 + 7*2.8)/12, 1e-6)
+    flattened(box, f.top & f.front, lambda p: (5, 2 + p[0]/10), -40*5*4/2, .005)    # this one is twisted
+    same = flattened(box, f.sharp(), (3, 3))
+    assert abs(volume(same) - volume(flattened(box, f.sharp(), 3))) < 1e-3
+    flattened(box, f.top & f.front | f.top & f.right | f.front & f.right, (4, 1.5), -259, 1e-4)
+
+    # 90 degrees is not special
+    wedge = cube(30, 30, 20).trim_by_plane(x=-1, y=-1, offset=-30/2**.5)
+    flattened(wedge, wedge.faces.front & wedge.faces.cut, (6, 4), -20*6*4/2*np.sin(np.pi/4), 1e-6)
+
+def test_two_distances_on_round_faces():
+    plate, post = cube(60, 60, 6, center=True), cylinder(r=10, h=20, fn=256)
+    foot = plate.faces.top & post.faces.side
+    for out, up in ((5, 2), (2, 5)):
+        flattened(plate + post, foot, (out, up), np.pi*out*up*(10 + out/3))
+        flattened(post, post.faces.top & post.faces.side, (out, up), -np.pi*out*up*(10 - out/3))
+        flattened(plate - post.move(z=-10), foot, (out, up), -np.pi*out*up*(10 + out/3))
+    for sizes in ((3, 1.5), (1.5, 3)): no_fins(flattened(*pipes(10, 6), sizes), 1.5)
+
+def test_two_distances_at_inside_and_outside_corners():
+    ell = polygon([(0, 0), (40, 0), (40, 12), (14, 12), (14, 30), (0, 30)]).extrude(10)
+    flattened(ell, ell.faces.top & ell.faces.side, (3, 1.5), -(140*1.5*3/2 - (5-1)*1.5*3**2/3), 1e-6)
+    block, plate = square(20, 16, center=True).extrude(14), cube(60, 60, 6, center=True)
+    flattened(plate + block, plate.faces.top & block.faces.side, (5, 2), 72*5 + 4*2*5**2/3, 1e-6)
+
+
 # names
 
 def test_names():
@@ -593,6 +668,10 @@ def test_errors():
     raises(ValueError, lambda: box.fillet(box.faces.top & box.faces.front, 0), 'over 0')
     raises(ValueError, lambda: box.fillet(box.faces.top & box.faces.front, -1), 'over 0')
     raises(TypeError, lambda: box.chamfer(box.faces.top, 2), 'chamfer needs edges')
+    raises(ValueError, lambda: box.fillet(box.faces.top & box.faces.front, lambda p: p[0] - 5), 'over 0', 'at')
+    raises(TypeError, lambda: box.fillet(box.faces.top & box.faces.front, (2, 3)), 'one radius')
+    raises(TypeError, lambda: box.chamfer(box.faces.top & box.faces.front, (2, 3, 4)), 'one size or two')
+    raises(TypeError, lambda: box.chamfer(box.faces.sharp(), (2, 3)), 'which face comes first')
     raises(NameNotFound, lambda: box.fillet(box.faces.top & box.faces.bottom, 1))
 
 # crumpled faces

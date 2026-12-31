@@ -38,6 +38,7 @@ from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCone, BRepPrim
     BRepPrimAPI_MakeRevol, BRepPrimAPI_MakeSphere)
 from OCP.BRepTools import BRepTools, BRepTools_WireExplorer
 from OCP.GC import GC_MakeArcOfCircle
+from OCP.GCPnts import GCPnts_AbscissaPoint
 from OCP.GProp import GProp_GProps
 from OCP.Geom import Geom_BSplineCurve, Geom_CylindricalSurface
 from OCP.Geom2d import Geom2d_Line
@@ -47,7 +48,7 @@ from OCP.TopExp import TopExp, TopExp_Explorer
 from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS, TopoDS_Compound
 from OCP.TColStd import TColStd_Array1OfInteger, TColStd_Array1OfReal
-from OCP.TColgp import TColgp_Array1OfPnt
+from OCP.TColgp import TColgp_Array1OfPnt, TColgp_Array1OfPnt2d
 from OCP.TopTools import TopTools_IndexedMapOfShape, TopTools_ListOfShape
 from OCP.gp import gp_Ax1, gp_Ax2, gp_Ax3, gp_Circ, gp_Dir, gp_Dir2d, gp_Elips, gp_GTrsf, gp_Pln, gp_Pnt, gp_Pnt2d, gp_Trsf, gp_Vec
 from . import EngineError
@@ -59,6 +60,7 @@ NAME = 'opencascade'
 FUZZ = 1e-5         # mm. Booleans join faces and edges that are this close
 NEARLY = 1e-8, 2e-3 # radians. See _warn_nearly_parallel
 ARCS = 0.01         # radians. How far arcs may turn away from a free curve, for offset()
+STEPS = 33          # places along an edge where a radius that changes is looked up
 CHORD, TURN = 0.005, 0.1    # mm and radians: how far flats may be off, when something asks for a mesh
 
 STILL = np.eye(4, 3)
@@ -601,27 +603,55 @@ def sweep_curve(shape, path, x):
 def fillet(part, query, r, sharp=40, uneven=None, fn=0, kind='fillet'):
     from .. import names
     from ..badcad import Solid
+    from ..fillets import Size
     if not isinstance(query, names.Edges):
         raise TypeError(f'{kind} needs edges, such as a.faces.top & b.faces.side, or a.faces.sharp()')
-    if not r > 0: raise ValueError(f'a {kind} needs a radius over 0, not {r}')
     s = Surfaces(part.manifold, part.names)
     mask = query._mask(s, part) & (s.bends < 1 - 1e-6)
     if not mask.any(): raise names.FilletError('the faces along these edges are already smooth')
     picked = {int(s.edge_of[h]): acos(float(np.clip(s.bends[h], -1, 1))) for h in np.flatnonzero(mask)}
-    body = _rounded(part.manifold, picked, r, kind)
+    size = Size(r, kind, query, np.vstack([_spread(part.manifold.edge(e), STEPS) for e in picked]))
+    if kind == 'chamfer' and size.varies:
+        raise _no('chamfer that changes along its edge')
+    first = {int(s.edge_of[h]): int(s.half_edges[3][h]) for h in np.flatnonzero(mask)}
+    body = _rounded(part.manifold, picked, r, kind, first if size.pair else None)
     id = body.new_id
     return Solid(body, names.join(body, part.names, names._new_table(id, names.Whole(kind, 'side'))))
 
-def _rounded(body, edges, r, kind):
-    """Rounds or bevels edges, given as {edge: bend}"""
+def _spread(edge, n):
+    """Points along an edge, evenly spaced"""
+    c = BRepAdaptor_Curve(edge)
+    length = GCPnts_AbscissaPoint.Length_s(c)
+    at = [GCPnts_AbscissaPoint(c, length * u, c.FirstParameter()).Parameter() for u in np.linspace(0, 1, n).tolist()]
+    return np.array([_at(c.Value(t)) for t in at])
+
+def _change_radius(api, r):
+    """Gives each edge of a fillet its radii at some places along it. OpenCascade goes smoothly from one to the next"""
+    for i in range(1, api.NbContours() + 1):
+        far = 0
+        for j in range(1, api.NbEdges(i) + 1):
+            e = api.Edge(i, j)
+            sizes = [float(r(p)) for p in _spread(e, STEPS)]
+            # the contour may run through an edge backwards
+            if abs(api.Abscissa(i, TopExp.FirstVertex_s(e)) - far) > 1e-6 * api.Length(i): sizes.reverse()
+            table = TColgp_Array1OfPnt2d(1, STEPS)
+            for k, x in enumerate(sizes): table.SetValue(k + 1, gp_Pnt2d(k / (STEPS - 1), x))
+            api.SetRadius(table, i, j)
+            far += GCPnts_AbscissaPoint.Length_s(BRepAdaptor_Curve(e))
+
+def _rounded(body, edges, r, kind, sides=None):
+    """Rounds or bevels edges, given as {edge: bend}. For two distances, `sides` are the faces that the first is on"""
     from ..names import FilletError
     api = BRepFilletAPI_MakeFillet(body.shape) if kind != 'chamfer' else BRepFilletAPI_MakeChamfer(body.shape)
     for e, bend in edges.items():
         if api.Contour(body.edge(e)): continue  # it came along with one that it runs on from
-        api.Add(float(r if kind != 'chamfer' else r * tan(bend / 2)), body.edge(e))
+        if callable(r): api.Add(body.edge(e))
+        elif sides: api.Add(*map(float, r), body.edge(e), body.face(sides[e]))
+        else: api.Add(float(r if kind != 'chamfer' else r * tan(bend / 2)), body.edge(e))
+    if callable(r): _change_radius(api, r)
     try: api.Build()
     except Exception as e: raise FilletError(f'opencascade could not make this {kind}') from e
-    if not api.IsDone(): raise FilletError(f'opencascade could not make this {kind}. Is {r} too large for the faces beside it?')
+    if not api.IsDone(): raise FilletError(f'opencascade could not make this {kind}. Is {"it" if callable(r) else r} too large for the faces beside it?')
     shape, id = _compound(_solids(api.Shape())), Manifold.reserve_ids(1)
     out = Body(shape, _follow(shape, api, [body], (id, STILL, 0)))
     out.new_id = id

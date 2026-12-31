@@ -180,6 +180,12 @@ tee.fillet(run.faces.side & side.faces.side, 4)
 
 ![one pipe runs into another](img/pipes.png)
 
+`r` can be a function of the place on the edge, for a radius that changes along it
+
+```py
+box.fillet(f.top & f.front, lambda p: 2 + p[0]/5)
+```
+
 more shapes in [docs/fillets.md](docs/fillets.md)
 
 # chamfers
@@ -215,6 +221,12 @@ wedge(60)
 | angle of the edge | 60° | 90° | 120° | 135° |
 |---|---|---|---|---|
 | cuts back | 1.73 r | r | 0.58 r | 0.41 r |
+
+two distances from the edge give a flat that is not the same on both sides. the first is on the top here, since that comes first
+
+```py
+box.chamfer(f.top & f.front, (12, 5))
+```
 
 # two engines
 

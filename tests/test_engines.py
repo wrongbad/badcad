@@ -95,6 +95,39 @@ def test_fillets():
     assert near(c.fillet(c.faces.sharp(30), 2).volume(), 6**3 + 6*36*2 + 3*pi*4*6 + 4/3*pi*8)
     assert near(1000 - c.chamfer(c.faces.top & c.faces.right, 2).volume(), 20)
     with pytest.raises(badcad.FilletError): c.fillet(c.faces.top & c.faces.right, 30)
+
+def test_radius_that_changes():
+    """OpenCascade goes smoothly from one radius to the next, which is not quite exact"""
+    box = cube(40, 30, 20)
+    for edge in (box.faces.top & box.faces.front, box.faces.bottom & box.faces.back):
+        assert 24000 - box.fillet(edge, lambda p: 2 + p[0]*6/40).volume() == pytest.approx((1 - pi/4)*40*84/3, rel=1e-3)
+    def both(make):
+        found = [make().volume()]
+        badcad.engine('manifold')
+        found.append(make().volume())
+        badcad.engine('opencascade')
+        return found
+    def post():
+        plate, post = cube(60, 60, 6, center=True), cylinder(20, 10)
+        return (plate + post).fillet(plate.faces.top & post.faces.side, lambda p: 4 + 2*np.cos(np.arctan2(p[1], p[0]) - 1))
+    def rim():      # one contour of eight edges, and not all of them go the same way round
+        plate = square(40, 24).offset(4, 'round').extrude(10)
+        return plate.fillet(plate.faces.top & plate.faces.side, lambda p: 1.5 + p[0]*.03 + p[1]*.02)
+    for make in (post, rim):
+        exact, flats = both(make)
+        assert exact == pytest.approx(flats, rel=1e-3)
+
+def test_two_distances():
+    box = cube(40, 30, 20)
+    f = box.faces
+    for edge, high in ((f.top & f.front, False), (f.front & f.top, True)):
+        new = box.chamfer(edge, (5, 2))
+        assert near(24000 - new.volume(), 200) and new.contains((20, 3, 19.5)) == high
+    assert near(24000 - box.chamfer(f.top & f.front | f.top & f.right | f.front & f.right, (4, 1.5)).volume(), 259)
+    plate, post = cube(60, 60, 6, center=True), cylinder(20, 10)
+    part = plate + post
+    assert near(part.chamfer(plate.faces.top & post.faces.side, (5, 2)).volume() - part.volume(), pi*5*2*(5 + 5/3))
+    with pytest.raises(badcad.EngineError, match='changes along'): box.chamfer(f.top & f.front, lambda p: 2 + p[0]/10)
     rounded = extrude_edges(square(20, 10), 5, 1, bottom=False)
     assert rounded.faces.names == ['extrude.bottom', 'extrude.side', 'extrude.top']
 

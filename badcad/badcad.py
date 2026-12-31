@@ -101,6 +101,8 @@ class Solid:
         Rounds the edges that a query finds, with radius r. Inside edges are 
         filled and outside edges cut. The new faces are named fillet.side
 
+        r:      a number, or a function that gives the radius at a point (x,y,z)
+                of the edge, such as lambda p: 2 + p[0]/10
         sharp:  bends of more than this many degrees are edges, where a face 
                 or a run of edges ends. The rest are round faces made of flats
         uneven: within one face, folds that are no deeper than this are not 
@@ -117,6 +119,10 @@ class Solid:
         the two places where a ball of radius r touches the faces. So how far 
         it cuts back depends on the angle of the edge: r at 90 degrees, 1.73 r 
         at 60 and 0.58 r at 120. That is r / tan(angle/2)
+
+        r can be two distances from the edge instead, such as (3, 1). The first 
+        is on the faces of a in a & b, and the second on those of b. A function 
+        can give a number or two distances at each point (x,y,z) of the edge
 
         Where three edges meet there is a small triangle. The new faces are 
         named chamfer.side
