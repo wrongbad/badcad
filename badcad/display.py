@@ -1,8 +1,10 @@
-import pythreejs
 import numpy as np
 from manifold3d import Manifold, CrossSection
 from .normals import triangle_normals, smooth_normals
 from functools import reduce
+
+# pythreejs is only for previews, and slow to load. so it is imported when something
+# is drawn, which only jupyter asks for, and plain scripts do without it
 
 # hack for vs-code to fix very ugly white borders 
 def fix_vscode_style():
@@ -17,7 +19,8 @@ def render_mesh(
     color='#aaaa22', 
     smoothing_threshold=-1,
 ):
-    
+    import pythreejs
+
     if isinstance(thing, (tuple, list)):
         verts, tris = thing
     elif hasattr(thing, 'to_mesh'):
@@ -60,6 +63,8 @@ def display_meshes(
     background=None,
     vscode_fix=True,
 ):
+    import pythreejs
+
     if vscode_fix:
         fix_vscode_style()
 

@@ -1,0 +1,368 @@
+"""Run with pytest, or as `python tests/test_fillets.py [part of a name]`"""
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+import numpy as np
+from badcad import *
+from badcad import fillets
+try: import pytest
+except ImportError: pytest = None
+
+
+def todo(reason):
+    """A test that should pass one day. It counts as a failure once it does, so that this mark is taken off"""
+    def mark(test):
+        test.todo = reason
+        return pytest.mark.xfail(reason=reason, strict=True)(test) if pytest else test
+    return mark
+
+def raises(kind, fn, *texts):
+    try:
+        fn()
+    except kind as e:
+        for t in texts:
+            assert t in str(e), f'{t!r} is not in: {e}'
+        return
+    raise AssertionError(f'no {kind.__name__}')
+
+def volume(solid):
+    return solid.manifold.volume()
+
+def shape(solid):
+    """pieces, and tunnels through them"""
+    n = len(solid.manifold.decompose())
+    return n, solid.manifold.genus() + n - 1
+
+def rounded(part, query, r, change=None, within=.02, how='fillet', **choices):
+    """The part with a fillet, that did not change in any other way"""
+    new = getattr(part, how)(query, r, **{'fn': 64, **choices})
+    assert shape(new) == shape(part), f'pieces and tunnels went from {shape(part)} to {shape(new)}'
+    more, less = (new.manifold - part.manifold).volume(), (part.manifold - new.manifold).volume()
+    assert min(more, less) < 1e-4*r**3, f'it added {more} and also removed {less}'
+    assert max(more, less) > 0, 'nothing changed'
+    if change is not None:
+        assert abs(more - less - change) < within*abs(change), f'changed by {more - less:.4f}, not {change:.4f}'
+    return new
+
+def flattened(part, query, r, change=None, within=1e-3, **choices):
+    return rounded(part, query, r, change, within, 'chamfer', **choices)
+
+CORNER = 1 - np.pi/4    # what is missing from a rounded square corner, for r = 1
+
+def ring(R, r, out):
+    """The volume of an inside fillet round a post with radius R (out=1), or of the rim that is cut off it (out=-1)"""
+    x = (np.arange(4000) + .5)/4000*r
+    return float(np.sum((r - np.sqrt(r*r - (r-x)**2))*2*np.pi*(R + out*x)))*r/4000
+
+def outline(points, h):
+    """A post with this outline"""
+    return polygon(np.asarray(points).tolist()).extrude(h)
+
+def bean(size=1, n=90):
+    """A closed curve that bends both ways"""
+    t = np.arange(n)*2*np.pi/n
+    d = size*(8 + 1.5*np.cos(2*t) + np.sin(3*t))
+    return np.c_[d*np.cos(t), d*np.sin(t)]
+
+def teardrop(R=8, L=16, n=48):
+    a = np.arccos(R/L)
+    t = np.linspace(a, 2*np.pi - a, n)
+    return np.vstack(([L, 0], np.c_[R*np.cos(t), R*np.sin(t)]))
+
+def pipes(r1, r2, fn=64):
+    """One pipe that ends inside another"""
+    a = cylinder(r=r1, h=60, center=True, fn=fn)
+    b = cylinder(r=r2, h=30, fn=fn).rotate(y=90)
+    return a + b, a.faces.side & b.faces.side
+
+def crumpled(edge, fn1, fn2, bend):
+    """
+    Two pipes that were bent as coarse triangles, so that neighbours are folded by up to 100 degrees against each other
+    """
+    def move(p):
+        x, y, z = p.T
+        return np.c_[x + 3*bend*np.sin(z/9), y*(1 + .02*bend*x) + .02*bend*x**2, z + .8*bend*np.sin(x/3)]
+    a = cylinder(r=10, h=60, center=True, fn=fn1)
+    b = cylinder(r=6, h=30, center=True, fn=fn2).rotate(y=90).move(15)
+    return (a + b).refine_to_length(edge).warp_batch(move), a.faces.side & b.faces.side
+
+
+# flat faces
+
+def test_one_edge():
+    box = cube(40, 30, 20)
+    rounded(box, box.faces.top & box.faces.front, 3, -CORNER*9*40)
+
+def test_all_edges_of_a_box():
+    a, b, c, r = 40., 30., 20., 3.
+    box = cube(a, b, c)
+    x, y, z = a-2*r, b-2*r, c-2*r
+    want = x*y*z + 2*r*(x*y + x*z + y*z) + np.pi*r*r*(x + y + z) + 4/3*np.pi*r**3
+    rounded(box, box.faces.sharp(), r, want - a*b*c)
+
+def test_two_and_three_edges_at_a_corner():
+    box = cube(40, 30, 20).rotate(20, 30, 40)
+    f = box.faces
+    two = (f.top & f.front) | (f.top & f.left)
+    a, b = rounded(box, two, 3), rounded(box, two | (f.front & f.left), 3)
+    assert volume(b) < volume(a)
+
+def test_inside_edges():
+    floor, wall, side = cube(40, 30, 6), cube(40, 6, 30), cube(6, 30, 30)
+    part = floor + wall + side
+    seam = floor.faces.top & wall.faces.back
+    rounded(part, seam, 3, CORNER*9*34)
+    rounded(part, seam | (floor.faces.top & side.faces.right) | (wall.faces.back & side.faces.right), 3)
+
+def test_inside_and_outside_edges_at_one_corner():
+    plate, boss = cube(40, 30, 6), cube(16, 12, 14).move(12, 9, 0)
+    part = plate + boss
+    foot = plate.faces.top & boss.faces
+    rounded(part, foot, 2)
+    # the foot is filled and the uprights are cut, so this one both adds and removes
+    new = part.fillet(foot | part.faces(boss.faces).sharp(), 2, fn=64)
+    assert shape(new) == (1, 0) and new.bounding_box() == part.bounding_box()
+
+def test_all_edges_of_an_l_plate():
+    """An inside edge that ends in outside edges"""
+    plate = polygon([[0, 0], [30, 0], [30, 12], [12, 12], [12, 25], [0, 25]]).extrude(10)
+    for r, change in ((1, -54.41), (2, -210.8), (4, -788.4)):
+        for part in (plate, plate.rotate(20, 30, 40)):
+            new = part.fillet(part.faces.sharp(), r, fn=64)
+            assert shape(new) == (1, 0)
+            assert np.isclose(volume(new) - volume(part), change, rtol=1e-3), (r, volume(new) - volume(part))
+
+def test_all_edges_of_uneven_pyramids():
+    rng = np.random.default_rng(1)
+    for i in range(8):
+        n = 3 + i % 4
+        a = (np.arange(n) + rng.uniform(-.2, .2, n))*2*np.pi/n
+        base = np.c_[25*np.cos(a), 25*np.sin(a), 0*a]
+        top = rng.uniform(-4, 4, 3) + [0, 0, 20]
+        part = Solid(Manifold.hull_points(np.vstack((top, base)))).as_original()
+        rounded(part, part.faces.sharp(), 1.5)
+
+def test_all_edges_inside_a_cavity():
+    box = cube(50, 50, 50)
+    part = box - cube(30, 24, 20).move(10, 10, 10)
+    inner = part.faces.sharp().near(20, 10, 10)
+    rounded(part, inner, 3)
+
+def test_edges_one_after_the_other():
+    box = cube(40, 30, 20)
+    f = box.faces
+    one = rounded(box, f.top & f.front, 3)
+    two = rounded(one, f.top & f.left, 6)
+    assert two.faces.fillet.names == ['fillet.side']
+    # the order does not matter, even where the first fillet meets the box at less than a degree
+    for fn in (16, 32, 64, 256):
+        after = rounded(rounded(box, f.top & f.front, 3, fn=fn), f.top & f.left, 3, fn=fn)
+        both = rounded(box, f.top & f.front | f.top & f.left, 3, fn=fn)
+        assert np.isclose(volume(after), volume(both), rtol=1e-6), (fn, volume(after), volume(both))
+
+
+# round faces
+
+def test_foot_and_rim_of_a_post():
+    for r in (.5, 2, 5):
+        plate, post = cube(60, 60, 6, center=True), cylinder(r=8, h=20, fn=64)
+        rounded(plate + post, plate.faces.top & post.faces.side, r, ring(8, r, 1), .03)
+        rounded(plate + post, post.faces.top & post.faces.side, r, -ring(8, r, -1), .03)
+
+def test_mouth_of_a_hole():
+    plate, hole = cube(60, 60, 12, center=True), cylinder(r=8, h=60, fn=64, center=True)
+    rounded(plate - hole, plate.faces.top & hole.faces.side, 3, -ring(8, 3, 1), .03)
+
+def test_pipes():
+    for r1, r2, r, change in ((10, 10, 2, 21.52), (10, 10, 5, 132.1), (10, 6, 2, 17.3), (10, 6, 5, 105.6), (10, 9.9, 5, 132.2), (10, 9.5, 2, 21.06)):
+        part, joint = pipes(r1, r2)
+        rounded(part, joint, r, change)
+
+def test_equal_pipes_are_smooth():
+    """The fillet runs out to nothing on both sides, and never dips below the pipes"""
+    for fn in (32, 64, 128):
+        part, joint = pipes(10, 10, fn)
+        new = rounded(part, joint, 5, 132.2, fn=fn)
+        x, y, z = new.faces.fillet.triangles.mean(1).T
+        lowest = np.minimum(10 - np.hypot(x, y), 10 - np.hypot(y, z))
+        assert lowest.max() < 10*(1 - np.cos(np.pi/fn)) + 1e-6
+
+def test_round_on_round():
+    ball = sphere(r=9, fn=48)
+    other = sphere(r=7, fn=40).rotate(10, 20, 30).move(11, 1, .5)
+    rounded(ball + other, ball.faces & other.faces, 2)
+    pipe = cylinder(r=10, h=60, center=True, fn=64)
+    ball = sphere(r=7, fn=48).rotate(12, 7, 0).move(10.5, 0, .7)
+    rounded(pipe + ball, pipe.faces.side & ball.faces, 2)
+    cone = conic(h=30, r1=8, r2=4, fn=50).rotate(y=90)
+    rounded(pipe + cone, pipe.faces.side & cone.faces.side, 2)
+
+def test_free_outlines():
+    plate = cube(60, 60, 8, center=True).move(z=-4)
+    post = outline(bean(), 20)
+    foot, rim = plate.faces.top & post.faces.side, post.faces.top & post.faces.side
+    rounded(plate + post, foot, 2)
+    rounded(plate + post, rim, 1.5)
+    hole = outline(bean(.8), 40).move(z=-20)
+    rounded(plate - hole, plate.faces.top & hole.faces.side, 2)
+    lean = post.warp_batch(lambda p: p + np.c_[.3*p[:, 2], 0*p[:, 2], 0*p[:, 2]])
+    rounded(plate + lean, plate.faces.top & lean.faces.side, 1.5)
+
+def test_an_edge_that_comes_back_to_one_corner():
+    """What cuts the end to shape must not cut the rest of it"""
+    points = teardrop()
+    length = np.linalg.norm(points - np.roll(points, 1, 0), axis=1).sum()
+    plate, post = cube(70, 70, 5, center=True).move(z=-2.5), outline(points, 20)
+    foot = rounded(plate + post, plate.faces.top & post.faces.side, 2, length*4*CORNER, .1)
+    part = plate - post.move(z=-10)
+    mouth = rounded(part, plate.faces.top & post.faces.side, 2, -length*4*CORNER, .1)
+    assert np.isclose(volume(foot) - volume(plate + post), volume(part) - volume(mouth), rtol=1e-3)
+
+
+# chamfers
+
+def test_chamfer_of_a_box():
+    box = cube(40, 30, 20)
+    f = box.faces
+    one = flattened(box, f.top & f.front, 3, -4.5*40)
+    assert one.faces.chamfer.names == ['chamfer.side']
+    # each of the 8 corners keeps a sixth of a 3 mm cube, behind a flat triangle
+    for part in (box, box.rotate(20, 30, 40)):
+        flattened(part, f.sharp(), 3, -4.5*4*(34 + 24 + 14) - 8*27*5/6, 1e-3)
+
+def test_chamfer_cuts_back_by_the_angle():
+    for angle in (30, 60, 90, 120, 135):
+        t = np.radians(angle)
+        wedge = outline([[0, 0], [40, 0], [40*np.cos(t), 40*np.sin(t)]], 10)
+        back = 3/np.tan(t/2)
+        flattened(wedge, wedge.faces.side.sharp().near(0, 0, 5), 3, -back**2*np.sin(t)/2*10)
+
+def test_chamfer_of_round_faces():
+    plate, post = cube(60, 60, 6, center=True), cylinder(r=8, h=20, fn=64)
+    flattened(plate + post, plate.faces.top & post.faces.side, 2, 2*np.pi*(8 + 2/3)*2, 2e-3)
+    flattened(plate + post, post.faces.top & post.faces.side, 2, -2*np.pi*(8 - 2/3)*2, 2e-3)
+    flattened(*pipes(10, 10), 5, 1000/3)
+    flattened(*pipes(10, 6), 2)
+    flattened(*pipes(10, 9.5), 2)
+    for points in (bean(), teardrop()):
+        post = outline(points, 20)
+        flattened(plate + post, plate.faces.top & post.faces.side, 2)
+
+def test_chamfer_of_uneven_corners():
+    plate = polygon([[0, 0], [30, 0], [30, 12], [12, 12], [12, 25], [0, 25]]).extrude(10)
+    new = plate.chamfer(plate.faces.sharp(), 2)
+    assert shape(new) == (1, 0) and volume(new) < volume(plate)
+    rng = np.random.default_rng(1)
+    for n in (3, 4, 5, 6):
+        a = (np.arange(n) + rng.uniform(-.2, .2, n))*2*np.pi/n
+        base = np.c_[25*np.cos(a), 25*np.sin(a), 0*a]
+        part = Solid(Manifold.hull_points(np.vstack(([1, 2, 20], base)))).as_original()
+        flattened(part, part.faces.sharp(), 1.5)
+    flattened(*crumpled(2.5, 48, 40, .5), 2)
+
+
+# choices
+
+def test_sharp_bends_or_round_faces():
+    """Eight flats are an octagon if you say so, or a round post"""
+    plate, post = cube(60, 60, 6, center=True), cylinder(r=10, h=20, fn=8)
+    foot = plate.faces.top & post.faces.side
+    for sharp in (30, 50): rounded(plate + post, foot, 2, sharp=sharp)
+    box = cube(20, 20, 20)
+    raises(NameNotFound, lambda: box.fillet(box.faces.sharp(100), 2))
+
+def test_fn():
+    box = cube(20, 20, 20)
+    edge = box.faces.top & box.faces.front
+    assert box.fillet(edge, 4, fn=8).num_tri() < box.fillet(edge, 4, fn=32).num_tri() < box.fillet(edge, 4, fn=128).num_tri()
+    default = box.fillet(edge, 4)
+    assert default.num_tri() == box.fillet(edge, 4, fn=get_circular_segments(4)).num_tri()
+    for fn in (4, 6, 9, 12, 20, 50): rounded(*pipes(10, 6), 3, fn=fn)
+
+def test_the_same_at_any_size():
+    """There are no lengths inside, so a part that is a thousand times smaller has the same fillet"""
+    for size in (.01, 1, 100):
+        a = cylinder(r=10*size, h=60*size, center=True, fn=48)
+        b = cylinder(r=6*size, h=60*size, center=True, fn=48).rotate(y=90)
+        new = rounded(a + b, a.faces.side & b.faces.side, 2*size)
+        added = (volume(new) - volume(a + b))/size**3
+        if size == .01: first = added
+        assert np.isclose(added, first, rtol=1e-3), (size, added, first)
+
+def test_margins_do_not_matter():
+    """The numbers at the top of fillets.py are only for rounding errors. The shape must not depend on them"""
+    def all_of_them():
+        part, joint = pipes(10, 6)
+        yield volume(rounded(part, joint, 2)) - volume(part)
+        box = cube(40, 30, 20)
+        yield volume(rounded(box, box.faces.sharp(), 3)) - volume(box)
+        plate, post = cube(60, 60, 8, center=True).move(z=-4), outline(teardrop(), 20)
+        part = plate + post
+        yield volume(rounded(part, plate.faces.top & post.faces.side, 2)) - volume(part)
+    want = list(all_of_them())
+    for name in ('ROUND', 'FINE', 'OVERLAP', 'REACH'):
+        old = getattr(fillets, name)
+        for times in (.5, 2):
+            try:
+                setattr(fillets, name, old*times)
+                got = list(all_of_them())
+            finally:
+                setattr(fillets, name, old)
+            assert np.allclose(got, want, rtol=1e-3), (name, times, np.subtract(got, want))
+
+
+# names
+
+def test_names():
+    plate, post = cube(40, 40, 6, center=True).named('plate'), cylinder(r=8, h=20, fn=48).named('post')
+    part = rounded(plate + post, plate.faces.top & post.faces.side, 2)
+    assert part.faces.names == sorted(['fillet.side', 'post.cylinder.side', 'post.cylinder.top',
+        *('plate.cube.' + n for n in ('back', 'bottom', 'front', 'left', 'right', 'top'))])
+    assert len(part.edges(plate.faces.top & part.faces.fillet)) == 1
+    rounded(part, post.faces.top & post.faces.side, 2)
+    # the part can be moved, and the queries still find their faces
+    rounded((plate + post).rotate(10, 20, 30), plate.faces.top & post.faces.side, 2)
+
+
+# what cannot be done
+
+def test_errors():
+    box = cube(20, 20, 20)
+    raises(TypeError, lambda: box.fillet(box.faces.top, 2), 'edges')
+    raises(ValueError, lambda: box.fillet(box.faces.top & box.faces.front, 0), 'over 0')
+    raises(ValueError, lambda: box.fillet(box.faces.top & box.faces.front, -1), 'over 0')
+    raises(TypeError, lambda: box.chamfer(box.faces.top, 2), 'chamfer needs edges')
+    raises(NameNotFound, lambda: box.fillet(box.faces.top & box.faces.bottom, 1))
+
+# crumpled faces
+
+def test_crumpled_faces():
+    for (edge, fn1, fn2, bend), r in (((2.5, 48, 40, .5), 2), ((3, 24, 64, 1), 1.5), ((8, 16, 16, 1), 2)):
+        rounded(*crumpled(edge, fn1, fn2, bend), r)
+
+def test_crumpled_faces_are_never_skipped():
+    """The fillet round this joint was once lost without a word, since each end of it cut away all the rest"""
+    rounded(*crumpled(2.5, 64, 64, 1), 1, 5.7, .05)
+
+@todo('a tunnel far too small to see is left between the fillet and the folds')
+def test_crumpled_faces_other_way():
+    rounded(*crumpled(2.5, 64, 64, -1), 2)
+
+@todo('deep folds count as edges and break the joint into six pieces, one of which cannot be cut to shape')
+def test_crumpled_faces_with_deep_folds():
+    rounded(*crumpled(5, 32, 24, 1.5), 2)
+
+
+if __name__ == '__main__':
+    failed = 0
+    for name, test in list(globals().items()):
+        if name.startswith('test_') and all(a in name for a in sys.argv[1:]):
+            reason = getattr(test, 'todo', None)
+            try:
+                test()
+                failed += bool(reason)
+                print('FIXED, so take off its todo' if reason else 'ok    ', name)
+            except Exception as e:
+                failed += not reason
+                print('todo  ' if reason else 'FAILED', name, reason or f'{type(e).__name__} {e}')
+    print(f'{failed} failed')
+    sys.exit(failed > 0)

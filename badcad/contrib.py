@@ -8,6 +8,7 @@ and Shape. Import them from this module:
 import numpy as np
 from manifold3d import Manifold
 
+from . import names as _names
 from .badcad import Solid, get_circular_segments
 
 
@@ -35,4 +36,4 @@ def extrude_edges(shape, height, radius, style='round', top=True, bottom=True, f
     core = shape.offset(-c, 'round').cross_section.extrude(z1 - z0).translate((0, 0, z0))
     out = core.minkowski_sum(tool)
     out = out.trim_by_plane((0, 0, 1), 0).trim_by_plane((0, 0, -1), -height)
-    return Solid(out)
+    return Solid(*_names.tag(out.as_original(), 'extrude', _names.ends))
