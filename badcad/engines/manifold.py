@@ -150,19 +150,6 @@ def fillet(*args):
     from ..fillets import fillet
     return fillet(*args)
 
-def extrude_edges(shape, height, c, style, top, bottom, fn=0):
-    fn = fn or get_circular_segments(c)
-    if style == 'round':
-        tool = Manifold.sphere(c, fn)
-    else:
-        ring = [[c * np.cos(a), c * np.sin(a), 0] for a in np.linspace(0, 2 * np.pi, fn, endpoint=False)]
-        tool = Manifold.hull_points(np.array(ring + [[0, 0, c], [0, 0, -c]]))
-    z0 = c if bottom else -c
-    z1 = height - c if top else height + c
-    core = shape.offset(-c, manifold3d.JoinType.Round, 2, 0).extrude(z1 - z0).translate((0, 0, z0))
-    out = core.minkowski_sum(tool)
-    return out.trim_by_plane((0, 0, 1), 0).trim_by_plane((0, 0, -1), -height).as_original()
-
 def loft(shapes, heights, match='arc'):
     rings = [ring(shapes[0].to_polygons())]
     for sh in shapes[1:]:

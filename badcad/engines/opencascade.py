@@ -653,15 +653,6 @@ def _along_contour(api, i, body, s, edges):
         out.append((a, b) if g == h else (b, a))
     return out
 
-def extrude_edges(shape, height, c, style, top, bottom, fn=0):
-    plan = shape.offset(-c, JoinType.Round, 2, 0).offset(c, JoinType.Round, 2, 0)
-    solid = _new(BRepPrimAPI_MakePrism(plan.shape, gp_Vec(0, 0, float(height))).Shape())
-    s, edges = Surfaces(solid), {}
-    for h in range(len(s.bends)):
-        n = _normal(solid.face(s.half_edges[3][h]))
-        if s.bends[h] < 0.5 and (top and n[2] > 0.5 or bottom and n[2] < -0.5): edges[int(s.edge_of[h])] = h, float(c), float(c)
-    return _ends(_rounded(solid, s, edges, 'chamfer' if style == 'chamfer' else 'fillet').shape)
-
 
 # Queries
 

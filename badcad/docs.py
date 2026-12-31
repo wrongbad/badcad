@@ -5,7 +5,7 @@ import re
 from operator import attrgetter
 
 import badcad
-from . import contrib, gcode  # make the optional submodules available for lookup
+from . import gcode  # expose badcad.gcode for lookup
 
 
 # Only the reading order lives here. Keep methods with their class, in source order.
@@ -26,7 +26,7 @@ SECTIONS = {
     'Outline tools': 'Arc Curve path.Helix PolyPath path.radpoly',
     'Conversion': ('svg2polygons svg2outlines svg.shape2svg text2svg dxf2polygons '
                    'dxf2outlines triangle_normals polygon_nearest_alignment'),
-    'Extras': 'contrib.extrude_edges gcode.Engraver',
+    'Extras': 'gcode.Engraver',
 }
 
 

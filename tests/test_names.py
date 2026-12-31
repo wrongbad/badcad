@@ -432,8 +432,3 @@ def test_simplify_prune_and_smooth():
     assert (part + crumb).prune().faces.names == part.faces.names
     assert len((part + crumb).prune(largest_only=True).edges(foot)) == 1
     assert part.smooth(2).faces.names == part.faces.names
-
-def test_extrude_edges():
-    from badcad.contrib import extrude_edges
-    soft = extrude_edges(square(20, 10), 8, 1, top=False)
-    assert soft.faces.names == ['extrude.bottom', 'extrude.side', 'extrude.top']

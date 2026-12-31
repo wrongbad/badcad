@@ -50,8 +50,8 @@ for the API reference, ask the installed version of badcad. start with `--short`
     python -m badcad.docs Solid.fillet Solid.chamfer
     python -m badcad.docs                  # the whole reference as Markdown
 
-examples assume `from badcad import *`. for entries like `contrib.extrude_edges`,
-import from the submodule: `from badcad.contrib import extrude_edges`.
+examples assume `from badcad import *`. for entries like `gcode.Engraver`,
+import from the submodule: `from badcad.gcode import Engraver`.
 
 # shapes and booleans
 

@@ -8,7 +8,6 @@ from badcad import (
     EngineError, arc, circle, conic, cube, cylinder, difference, hull, hull2d, polygon,
     sphere, spline, square,
 )
-from badcad.contrib import extrude_edges
 from badcad.path import radpoly
 from badcad.engines.opencascade import NearlyParallel
 
@@ -139,10 +138,6 @@ def test_chamfer_round_a_leaning_post(lean, add, sizes):
         part = plate + post if add else plate - post
         found.append(part.chamfer(plate.faces.top @ sizes[0] & post.faces.side @ sizes[1]).volume() - part.volume())
     assert found[0] == pytest.approx(found[1], rel=2e-3) and (found[0] > 0) == add
-
-def test_extruded_edges():
-    rounded = extrude_edges(square(20, 10), 5, 1, bottom=False)
-    assert rounded.faces.names == ['extrude.bottom', 'extrude.side', 'extrude.top']
 
 def test_no_triangles_until_asked():
     part, plate, _ = drilled()
