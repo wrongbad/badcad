@@ -839,7 +839,6 @@ A radius that is too large for the part is not always an error. It can cut throu
 | Function | Result |
 |---|---|
 | `union(*items)` | all items together |
-| `compose(solids)` | the same as `union()`, for one list of `Solid`s |
 | `difference(base, *cutters)` | `base` without the cutters |
 | `intersection(*items)` | the material that is in all items |
 

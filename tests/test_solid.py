@@ -66,24 +66,6 @@ def test_mesh_dtype():
         mesh(v, t, dtype=np.int32)
 
 
-def test_compose():
-    both = compose([cube(1, 1, 1), cube(1, 1, 1).move(3, 0, 0)])
-    assert len(both.decompose()) == 2
-    assert close(both.volume(), 2, 1e-9)
-
-
-def test_compose_keeps_names():
-    a, b = cube(1, 1, 1), cylinder(h=1, d=1).move(3)
-    both = compose([a, b])
-    assert both.faces.top.names == ['cube.top', 'cylinder.top']
-    assert len(both.faces(b.faces.side).triangles) > 0
-
-
-def test_compose_joins_bodies_that_overlap():
-    assert close(compose([cube(2, 2, 2), cube(2, 2, 2).move(1)]).volume(), 12, 1e-9)
-    assert compose([]).is_empty()
-
-
 def test_polygons():
     outer = [(0, 0), (10, 0), (10, 10), (0, 10)]
     inner = [(2, 2), (8, 2), (8, 8), (2, 8)]
@@ -100,8 +82,5 @@ def test_opencascade():
         part = cube(10, 10, 10) - cylinder(h=10, r=3)
         assert close(part.slice(5).area(), 100 - math.pi * 9 / 4, 1e-9)
         assert close(mesh(*part.mesh_arrays()).volume(), part.volume(), 1e-2)
-        both = compose([part, cube(1, 1, 1).move(20)])
-        assert both.engine == 'opencascade'
-        assert close(both.volume(), part.volume() + 1, 1e-9)
     finally:
         engine(before)

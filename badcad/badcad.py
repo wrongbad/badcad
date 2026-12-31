@@ -713,11 +713,6 @@ def union(*items):
     an empty Solid."""
     return _batch(items, manifold3d.OpType.Add)
 
-def compose(solids):
-    """One Solid from a list of separate bodies. The same as union(solids):
-    bodies that touch or overlap are joined."""
-    return union(*solids)
-
 def difference(base, *cutters):
     """Remove many Solids (or many Shapes) from `base` in one batch
     operation. The cutters can be arguments or one list."""
