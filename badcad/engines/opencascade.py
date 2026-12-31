@@ -58,6 +58,7 @@ NAME = 'opencascade'
 
 FUZZ = 1e-5         # mm. Booleans join faces and edges that are this close
 NEARLY = 1e-8, 2e-3 # radians. See _warn_nearly_parallel
+ROUNDED = 3e-6      # how far a matrix may be off a true rotation, as when it was written with 6 decimals
 ARCS = 0.01         # radians. How far arcs may turn away from a free curve, for offset()
 CHORD, TURN = 0.005, 0.1    # mm and radians: how far flats may be off, when something asks for a mesh
 
@@ -145,7 +146,13 @@ def _transform(shape, m):
     turn = m[:, :3]
     size = abs(np.linalg.det(turn)) ** (1/3)
     if size == 0: return _compound([])
-    if np.allclose(turn @ turn.T, size**2 * np.eye(3), atol=1e-9 * size**2, rtol=0):
+    off = np.abs(turn @ turn.T / size**2 - np.eye(3)).max()
+    if off < ROUNDED:
+        if off > 1e-9:  # the nearest true rotation. Any other matrix turns all faces into free surfaces
+            u, _, v = np.linalg.svd(turn)
+            if abs(size - 1) < ROUNDED: size = 1
+            turn = size * u @ v
+            m = np.column_stack((turn, m[:, 3]))
         t = gp_Trsf()
         t.SetValues(*m.ravel().tolist())
         if np.linalg.det(turn) > 0 and abs(size - 1) < 1e-9: # the same shape in another place

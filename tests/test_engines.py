@@ -141,3 +141,14 @@ def test_broken_fillets_are_errors():
     with pytest.raises(badcad.FilletError): (box + post).fillet(box.faces.top & post.faces.side, 3.8)
     pin = cylinder(30, r=5.3).rotate(15, -20).move(-2, 4.7)
     with pytest.raises(badcad.FilletError): (box - pin).fillet(box.faces.top & pin.faces.side, 2.5)
+
+def test_rounded_matrices_keep_round_faces():
+    c, s = np.cos(pi/6), np.sin(pi/6)
+    turn = np.array([[c, -s, 0, 1], [s, c, 0, 2], [0, 0, 1, 3]])
+    for digits in (6, 8, 15):
+        for size in (1, 2):
+            m = turn.round(digits) * [size, size, size, 1]
+            wall, = cylinder(10, 6).transform(m).faces.cylinder.side.surfaces
+            assert wall['kind'] == 'cylinder' and wall['radius'] == pytest.approx(3*size, rel=1e-5)
+    squashed, = cylinder(10, 6).scale(1, 1.001, 1).faces.cylinder.side.surfaces
+    assert squashed['kind'] == 'curved'
