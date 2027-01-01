@@ -62,10 +62,10 @@ branch = lambda d: cylinder(d=d, h=25).rotate(y=90)
 b12, b19, b20 = branch(12), branch(19), branch(20)
 ```
 
-| foot and rim of a post | r as large as the post | mouth and floor of a hole |
+| foot and rim of a post | r almost as large as the post | mouth and floor of a hole |
 |---|---|---|
 | ![post](../img/fillets/post.png) | ![dome](../img/fillets/dome.png) | ![hole](../img/fillets/hole.png) |
-| `stand.fillet(foot \| rim, 3)` | `pin.fillet(pin.faces.top & pin.faces.side, 5)` | `cup.fillet(edges, 3).trim_by_plane(y=1)` |
+| `stand.fillet(foot \| rim, 3)` | `pin.fillet(pin.faces.top & pin.faces.side, 4.95)` | `cup.fillet(edges, 3).trim_by_plane(y=1)` |
 
 | ball on ball | ball on pipe | cone into pipe |
 |---|---|---|
@@ -165,5 +165,6 @@ with `miter_limit=2` those under 60° stay round. the [readme](../README.md#fill
   and `join_type='miter'` may do
 - strongly crumpled meshes can raise `FilletError`, or keep a tiny tunnel
 - opposite fillets that touch exactly (`r` is half the thickness) can leave tunnels too small to see
-- an `r` too large for a flat face can make the part smaller. when that whole face is gone, `manifold` gives an `Oversized` warning, and `opencascade` raises `FilletError`
+- an `r` that does not fit raises `FilletError`. on `manifold` two fillets that need the same space do too, and the ball rolls
+  on the flats of the mesh, so a round post takes a bit less than its radius. the message names the largest `r` that fits
 - `r` well above the size of the part gets less exact, and not always with a warning. compare `volume()` and `bounding_box()`

@@ -1,0 +1,400 @@
+"""What joins the halfpipes of a fillet at a node of its graph"""
+import numpy as np
+
+from .names import FilletError
+from .fillets import Roll, Side, Station, _at, _unit, lay
+
+
+def rim_of(stations, side):
+    """One rim of a pipe from its end at the node backwards, as (point, place along the stations) and the facets between"""
+    name, points, on = 'ab'[side], [], []
+    for i in range(len(stations)-1, -1, -1):
+        s = stations[i]
+        for z in ([s.turn, s] if s.turn is not None and i < len(stations)-1 else [s]):
+            if points: on.append(getattr(z, 'f'+name) & last)
+            points.append((getattr(z, name), float(i)))
+            last = getattr(z, 'f'+name)
+    return points, on
+
+def crossing(one, two, r):
+    """Where two rims first meet: the place on each, the point, and the facets there"""
+    (p, f), (q, g) = one, two
+    if np.linalg.norm(p[0][0] - q[0][0]) < 1e-5*r: return p[0][1], q[0][1], p[0][0]
+    for i in range(len(p)-1):
+        best = None
+        for j in range(len(q)-1):
+            if not f[i] & g[j]: continue
+            a, b, c, d = p[i][0], p[i+1][0], q[j][0], q[j+1][0]
+            m = np.array([b-a, c-d]).T
+            if np.linalg.norm(np.cross(b-a, d-c)) < 1e-9*np.linalg.norm(b-a)*np.linalg.norm(d-c): continue
+            t, u = np.linalg.lstsq(m, c-a, rcond=None)[0]
+            if -1e-7 <= t <= 1+1e-7 and -1e-7 <= u <= 1+1e-7 and np.linalg.norm(a + t*(b-a) - c - u*(d-c)) < 1e-5*r:
+                if best is None or t < best[0]: best = t, u, j
+        if best:
+            t, u, j = best
+            at = lambda x, i, t: x[i][1] + t*(x[i+1][1] - x[i][1])
+            return at(p, i, t), at(q, j, u), p[i][0] + t*(p[i+1][0] - p[i][0])
+    return None
+
+def cut(stations, place, r):
+    """The stations up to there. Also the ends of both rims from there on, for the patch"""
+    i = int(np.floor(place + 1e-9))
+    u = place - i
+    if u < 1e-7: return stations[:i+1]
+    s, n = stations[i].turn or stations[i], stations[i+1]
+    z = Station(*(getattr(s, k)*(1-u) + getattr(n, k)*u for k in 'cab'), s.fa & n.fa, s.fb & n.fb, s.t)
+    return stations[:i+1] + [z]
+
+def between(walk, around, pipes):
+    """
+    The ball may come to rest on three faces before it is at the others. Then it rolls on between the two that are not
+    beside each other, and that is one more pipe
+    """
+    r, net = walk.r, walk.net
+    if walk.flat or len({pipes[a[2]][0] for a in around}) > 1: return around
+    def sides(x):
+        left, right = walk.beside[walk.graph.runs[x[2]][0][0]] if x[2] < len(walk.graph.runs) else walk.beside[x[2]]
+        return (left, right) if x[3] == 2 else (right, left)
+    while len(around) > 3:
+        ends = [pipes[n][which][-1] for _, _, n, which, *_ in around]
+        k = len(around)
+        i = next((i for i in range(k) if np.linalg.norm(ends[i].c - ends[(i+1) % k].c) < 1e-5*r), None)
+        if i is None: break
+        around = around[i:] + around[:i]
+        one, two, rest = around[0], around[1], around[2:]
+        x, y = pipes[one[2]][one[3]][-1], pipes[two[2]][two[3]][-1]
+        a, b = sides(one)[0], sides(two)[1]
+        others = sorted(set().union(*(sides(z)[1] for z in rest[:-1])) - {*a, *b})
+        t = np.cross(x.c - x.a, x.c - y.b)
+        if np.linalg.norm(t) < 1e-9*r*r: break
+        t = _unit(t)
+        if abs(t @ (x.c - x.b)) < 1e-9*r: break
+        t = t*np.sign(t @ (x.c - x.b))
+        roll = Roll(r, pipes[one[2]][0], (Side(net, a), Side(net, b)), Side(net, others) if others else None, walk.turn*r)
+        try:
+            roll.local(x.c)
+            out, why = roll.go(roll.station(x.c, x.a, y.b, t), lambda c: np.linalg.norm(c - x.c) - 1e3*r)
+        except FilletError: break
+        if why != 'other': break
+        n = len(pipes)
+        walk.beside[n] = a, b
+        out = walk.onto([z for z in out if not getattr(z, 'skip', False)], roll.sides)
+        pipes.append([pipes[one[2]][0], [out[0].back()], out])
+        join(walk, None, [one, two, (None, (), n, 1)], pipes)
+        around = [(None, (), n, 2)] + rest
+    return around
+
+def join(walk, v, around, pipes):
+    r, net = walk.r, walk.net
+    if len(around) == 1: return open_end(walk, v, around[0], pipes)
+    around = between(walk, around, pipes)
+    k = len(around)
+    get = lambda i: pipes[around[i][2]][around[i][3]]
+    get_all = [get(i) for i in range(k)]     # before they are cut
+    signs = [pipes[a[2]][0] for a in around]
+    ends = [get(i)[-1] for i in range(k)]
+    # Each pipe comes to the node, so what is on the left as one leaves is on its right
+    meet, back = [], [0.]*k
+    far = lambda i, place: len(get(i))-1 - place
+    for i in range(k):
+        j = (i+1) % k
+        x = crossing(rim_of(get(i), 1), rim_of(get(j), 0), r)
+        meet.append(x)
+        if x:
+            back[i], back[j] = max(back[i], far(i, x[0])), max(back[j], far(j, x[1]))
+    ball = not walk.flat and len(set(signs)) == 1 and all(np.linalg.norm(e.c - ends[0].c) < 1e-5*r for e in ends) and all(meet)
+    boundary, normals = [], []
+    def put(points, ns):
+        for p, n in zip(points, ns):
+            if boundary and np.linalg.norm(boundary[-1]-p) < 1e-5*r: continue
+            boundary.append(p)
+            normals.append(n)
+    rims = []
+    for i in range(k):
+        stations = get(i)
+        place = len(stations)-1 - back[i]
+        kept = cut(stations, place, r)
+        pipes[around[i][2]][around[i][3]] = kept
+        s = kept[-1]
+        q, _, _ = walk.arc(s)      # from a to b as it comes, so counterclockwise round the node
+        put(q, signs[i]*(s.c - q)/r)
+        # the rest of its right rim up to where it meets the next, or a curve over to it
+        j = (i+1) % k
+        rims.append((i, j, stations, s))
+    # second pass: the lines between the arcs, now that all pipes are cut
+    lines = []
+    for i, j, stations, s in rims:
+        n = pipes[around[j][2]][around[j][3]][-1]
+        if meet[i]:
+            # along the one rim to where they meet, and back along the other
+            line, ons = [s.b], []
+            for (points, facets), back_ in (rim_of(stations, 1), False), (rim_of(get_all[j], 0), True):
+                if not facets: continue
+                start, stop = meet[i][1 if back_ else 0], len(get_all[j] if back_ else stations)-1 - back[j if back_ else i]
+                part = [(meet[i][2], None)] + [(q, facets[x]) for x, (q, at) in enumerate(points[1:]) if stop + 1e-9 < at < start - 1e-9]
+                end = n.a if back_ else s.b
+                x = next((x for x, (_, at) in enumerate(points[1:]) if at <= stop + 1e-9), len(facets)-1)
+                part.append((end, facets[x]))
+                part = [(q, f) for z, (q, f) in enumerate(part) if not z or np.linalg.norm(q - part[z-1][0]) > 1e-5*r]
+                if back_: line += [q for q, _ in part[1:]]; ons += [f for _, f in part[1:]]
+                else: line = [q for q, _ in part[::-1]]; ons = [f for _, f in part[:0:-1]]
+            if not all(ons): raise FilletError(f'the sides between two pipes at {_at(ends[0].c)} do not hold together')
+            if not ons: ons, line = [], [s.b]
+            lines.append((line, ons))
+            continue
+        # they do not meet, so a curve goes over from one to the other
+        d = np.linalg.norm(n.a - s.b)
+        if d < 1e-5*r:
+            lines.append(([s.b], []))
+            continue
+        angle = np.arccos(np.clip(s.t @ -n.t, -1, 1))
+        h = d*min(1, 2/3/(1 + np.cos(angle/2)))
+        a, b, c, e = s.b, s.b + h*s.t, n.a + h*n.t, n.a
+        curve = lambda t: (1-t)**3*a + 3*t*(1-t)**2*b + 3*t*t*(1-t)*c + t**3*e
+        ts = np.linspace(0, 1, max(2, int(np.ceil(angle/walk.turn))) + 1).tolist()
+        points = np.array([curve(t) for t in ts])
+        curve = lambda t: np.array([np.interp(t, ts, points[:, x]) for x in range(3)])
+        on = s.fb & n.fa
+        if on: lines.append(([curve(t) for t in ts], [on]*(len(ts)-1)))
+        else: lines.append(over(walk, around[i][1], net.P[v], curve, ts, s.fb, n.fa))
+    boundary, normals = [], []
+    for (i, j, stations, s), (line, ons) in zip(rims, lines):
+        q, _, _ = walk.arc(s)
+        put(q, signs[i]*(s.c - q)/r)
+        fine, facets = [line[0]], []
+        for a, b, on in zip(line, line[1:], ons):
+            m = max(1, int(np.ceil(np.linalg.norm(b-a)/(walk.turn*r)))) if meet[i] and not walk.flat else 1
+            fine += [a + (b-a)*x/m for x in range(1, m+1)]
+            facets += [on]*m
+        if facets:
+            put(fine, [net.normal[next(iter(f))] for f in facets[:1] + facets])
+            walk.rim(list(zip(fine, facets[:1] + facets)), around[i][2], False)
+    while np.linalg.norm(boundary[-1]-boundary[0]) < 1e-5*r: boundary.pop(); normals.pop()
+    boundary, normals = np.array(boundary), np.array(normals)
+    if walk.flat: points, tris = flat(boundary, r)
+    elif ball: points, tris = sphere(boundary, ends[0].c, r)
+    else: points, tris = patch(boundary, normals, r)
+    ids = [walk.point(p) for p in points]
+    for t in tris: walk.tri(*(ids[x] for x in t))
+
+def over(walk, tris, v, curve, ts, first, last):
+    """A curve laid onto a side of several facets, with a point wherever it goes over a crease"""
+    net, r = walk.net, walk.r
+    seen, todo = set(tris), list(tris)
+    far = 2*max(np.linalg.norm(curve(0)-v), np.linalg.norm(curve(1)-v)) + r
+    while todo:
+        t = todo.pop()
+        for x in range(3*t, 3*t+3):
+            u = int(net.twin[x])//3
+            if u in seen or net.chosen[x]: continue
+            if net.facet[u] == net.facet[t] or min(np.linalg.norm(net.P[net.start[x]]-v), np.linalg.norm(net.P[net.end[x]]-v)) < far:
+                seen.add(u)
+                todo.append(u)
+    side = Side(net, sorted(seen))
+    def at(t):
+        away, q = side.nearest(curve(t))
+        q = q[away.argmin()]
+        return q, frozenset(side.facet[side.nearest(q)[0] < 2e-6*r].tolist())
+    points = [(0., curve(0), first | at(0)[1])]
+    for t in ts[1:]:
+        z = at(t) if t < 1 else (curve(1), last | at(1)[1])
+        for _ in range(50):     # one facet after the other
+            u, p, on = points[-1]
+            if on & z[1] or np.linalg.norm(z[0]-p) < 1e-7*r: break
+            lo, hi, best, over = u, t, None, z[1]
+            for _ in range(45):
+                m = (lo+hi)/2
+                q, g = at(m)
+                if g & on: lo, best = m, (q, g)
+                else: hi, over = m, g
+                if g & on and len(g) > 1:
+                    over = g
+                    break
+            points.append((lo, best[0], best[1] | over) if best else (lo, p, on | over))
+        points.append((t, *z))
+    line, ons = [points[0][1]], []
+    for (_, p, f), (_, q, g) in zip(points, points[1:]):
+        if np.linalg.norm(q-line[-1]) < 2e-5*r and len(ons): continue
+        line.append(q)
+        ons.append(f & g)
+    line[-1] = curve(1)
+    if not all(ons): raise FilletError(f'the sides between two pipes at {_at(v)} do not hold together')
+    return line, ons
+
+def rings(P, n, m):
+    """Triangles for a loop of n points and m rings inside it, the last of which is one point"""
+    tris = []
+    for k in range(m-1):
+        for i in range(n):
+            a, b = k*n + i, k*n + (i+1) % n
+            one, two = (np.linalg.norm(P[x]-P[y]) for x, y in ((a, b+n), (b, a+n)))
+            tris += [(a, b, b+n), (a, b+n, a+n)] if one < two*(1 + 1e-9*((i+k) % 2 or -1)) else [(a, b, a+n), (b, b+n, a+n)]
+    return tris + [((m-1)*n + i, (m-1)*n + (i+1) % n, m*n) for i in range(n)]
+
+def flat(loop, r):
+    """Triangles for a loop that is about flat. What is in the middle of a straight piece of it does not change them"""
+    from manifold3d import triangulate
+    n = len(loop)
+    bend = [np.linalg.norm(np.cross(loop[i]-loop[i-1], _unit(loop[(i+1) % n]-loop[i-1]))) > 1e-6*r for i in range(n)]
+    ids = [i for i in range(n) if bend[i]]
+    P = loop[ids]
+    x = P - P.mean(0)
+    axis = np.cross(x, np.roll(x, -1, 0)).sum(0)
+    if len(ids) < 3: return loop, [(0, i, i+1) for i in range(1, n-1)]
+    if np.linalg.norm(axis) < 1e-9*r*r: tris = [(0, i, i+1) for i in range(1, len(ids)-1)]
+    else:
+        axis = _unit(axis)
+        u = _unit(np.cross(axis, np.eye(3)[abs(axis).argmin()]))
+        q = np.c_[x @ u, x @ np.cross(axis, u)]
+        tris = triangulate([q], 1e-9*r, False).tolist()
+        # one that is not flat has the same slope all round its middle, whichever way it is numbered
+        far = np.linalg.norm(np.roll(P, -1, 0) - P, axis=1) + np.linalg.norm(np.roll(P, 1, 0) - P, axis=1)
+        mid = (far[:, None]*x).sum(0)/far.sum()
+        c = q - [mid @ u, mid @ np.cross(axis, u)]
+        d = np.roll(c, -1, 0)
+        if abs(x @ axis).max() > 1e-6*r and (c[:, 0]*d[:, 1] - c[:, 1]*d[:, 0] > 1e-6*r*r).all():
+            loop, bend = np.vstack((loop, P.mean(0) + mid)), bend + [True]
+            k = len(ids)
+            ids.append(n)
+            tris = [(i, (i+1) % k, k) for i in range(k)]
+    out, todo = [], [tuple(ids[i] for i in t) for t in tris]
+    while todo:
+        t = todo.pop()
+        for a, b, c in (t, t[1:] + t[:1], t[2:] + t[:2]):
+            if max(a, b) >= n: continue
+            i = (a+1) % n
+            between = []
+            while i != b and not bend[i] and len(between) < n:
+                between.append(i)
+                i = (i+1) % n
+            if i == b and between:
+                line = [a, *between, b]
+                todo += [(x, y, c) for x, y in zip(line, line[1:])]
+                break
+        else: out.append(t)
+    return loop, out
+
+def sphere(loop, c, r):
+    d = (loop - c)/r
+    mid = _unit(d.sum(0))
+    m = max(1, round(len(loop)/4))
+    out = [loop]
+    for t in np.arange(1, m)/m:
+        x = d*(1-t) + mid*t
+        out.append(c + r*x/np.linalg.norm(x, axis=1)[:, None])
+    P = np.vstack(out + [c + r*mid])
+    return P, rings(P, len(loop), m)
+
+def patch(loop, normals, r):
+    """
+    A smooth face for any loop, which meets its border at the given normals. It is the sheet that bends least over a round
+    disk, with the loop as its rim. For each wave round the rim that has a closed form: (a + b x^2) x^k at x from the middle
+    """
+    n = len(loop)
+    normals = normals/np.linalg.norm(normals, axis=1)[:, None]
+    far = np.linalg.norm(np.roll(loop, -1, 0) - loop, axis=1)
+    at = np.r_[0, np.cumsum(far)]/far.sum()
+    m = 512
+    even = np.arange(m)/m
+    spread = lambda x: np.array([np.interp(even, at, np.r_[y, y[0]]) for y in x.T]).T
+    f, up = spread(loop), spread(normals)
+    up = up/np.linalg.norm(up, axis=1)[:, None]
+    k = np.arange(m//2 + 1)
+    waves = np.fft.rfft(f, axis=0)
+    # How it comes to the rim: as a sheet without any bending stiffness would, but along the face there
+    out = np.fft.irfft(waves*k[:, None], m, axis=0)
+    out = out - (out*up).sum(1)[:, None]*up
+    b = (np.fft.rfft(out, axis=0) - k[:, None]*waves)/2
+    a = waves - b
+    rows = max(2, round(n/4))
+    turn = np.exp(2j*np.pi*at[:-1, None]*k)*np.where((k == 0) | (k == m//2), 1, 2)/m
+    points = [loop]
+    for x in 1 - np.arange(1, rows)/rows: points.append((turn @ ((a + b*x*x)*(x**k)[:, None])).real)
+    P = np.vstack(points + [a[0].real[None]/m])
+    return P, rings(P, n, rows)
+
+def cap(walk, run, f, at, end, bare, s):
+    """Where the face that ends the edge is not as wide as the pipe, as beside a slot, the rest of its end is closed in line. That looks back along the pipe"""
+    from .fillets import _loops
+    from manifold3d import CrossSection, FillRule, triangulate
+    net, r, normal = walk.net, walk.r, walk.net.normal[f]
+    x = _unit(np.cross(normal, np.eye(3)[abs(normal).argmin()]))
+    axes = np.array([x, np.cross(normal, x)]).T
+    border = [h for loop, _ in _loops(net, f) for h in loop]
+    a, b = net.P[net.start[border]], net.P[net.end[border]]
+    corners = np.vstack((at, end))
+    known = np.vstack((corners, a))
+    scale = 1/r     # clipping rounds to a fixed number of digits
+    shape = lambda loops: CrossSection([(l - at) @ axes*scale for l in loops], FillRule.NonZero)
+    turn = (lambda l: l if (np.cross(l - l[0], np.roll(l, -1, 0) - l[0]).sum(0) @ normal) > 0 else l[::-1])
+    face = shape([net.P[net.start[l]] for l, _ in _loops(net, f)])
+    left = shape([turn(corners)]) - face
+    def beside(p, q, a, b):
+        d = b - a
+        long = max(d @ d, 1e-300)
+        return all(np.linalg.norm(a + np.clip((z-a) @ d/long, 0, 1)*d - z) < 1e-5*r for z in (p, q))
+    loops = []
+    for l in left.to_polygons():
+        l = at + np.asarray(l)/scale @ axes.T
+        for i, p in enumerate(l):
+            far = np.linalg.norm(known - p, axis=1)
+            if far.min() < 2e-5*r: l[i] = known[far.argmin()]
+        loops.append(l)
+        for p, q in zip(l, np.roll(l, -1, 0)):
+            if any(beside(p, q, u, v) for u, v, x in zip(end, end[1:], bare) if x): continue
+            on = s.fa if beside(p, q, at, end[0]) else s.fb if beside(p, q, at, end[-1]) else None
+            if on is None:
+                h = next((h for h, u, v in zip(border, a, b) if beside(p, q, u, v)), None)
+                if h is None: raise FilletError(f'the end of the edge at {_at(at)} can not be closed')
+                on = frozenset([int(net.facet[net.twin[h]//3])])
+            walk.rim([(p, None), (q, on)], run, True)
+    ids = [walk.point(p) for p in np.vstack(loops)]
+    for t in triangulate([(l - at) @ axes for l in loops], 1e-9*r, False): walk.tri(*(ids[i] for i in t[::-1]))
+
+def open_end(walk, v, entry, pipes):
+    """The pipe goes on until it runs out through the faces beyond its edge, or is closed off in line with them"""
+    h, tris, n, which, beyond = entry
+    net, r = walk.net, walk.r
+    sign, stations = pipes[n][0], pipes[n][which]
+    s, at = stations[-1], net.P[v]
+    beyond, region = beyond or ((), ())
+    facets = list(dict.fromkeys(int(net.facet[t]) for t in beyond))
+    d = -net.way(h)
+    if not facets: raise FilletError(f'the edge fades out near {_at(at)}')
+    f = max(facets, key=lambda f: abs(net.normal[f] @ d))
+    normal = net.normal[f]
+    if abs(normal @ d) < 1e-3: raise FilletError(f'no face ends the edge at {_at(at)}')
+    outside = normal @ d > 0
+    if sign < 0 and outside: side = Side(net, region)
+    def runs_out(s):
+        """The line in which the pipe comes to the faces"""
+        arc = lambda w: walk.arc(s, np.array([w]))[0][0] if not walk.flat else s.a + (s.b-s.a)*w
+        q, angles, _ = walk.arc(s)
+        if sign < 0 and outside: end, places, faces = lay(arc, angles.tolist(), s.t, side, at, normal, r)
+        else: end, places, faces = q + (((at - q) @ normal)/(s.t @ normal))[:, None]*s.t, angles, [frozenset([f])]*len(q)
+        return end, places, faces, np.array([(p - arc(w)) @ s.t for p, w in zip(end, places)])
+    # back to where the whole pipe is short of them, and from there straight on
+    while True:
+        s = stations[-1].turn or stations[-1]
+        end, places, faces, by = runs_out(s)
+        if by.min() >= -1e-9*r or len(stations) == 1: break
+        stations = stations[:-1]
+    last = Station(s.c, end[0], end[-1], s.fa, s.fb, s.t)
+    last.row = end, np.array(places)
+    pipes[n][which] = stations + [last] if by.max() > 1e-5*r or stations[-1].turn else stations[:-1] + [last]
+    if outside == (sign < 0):
+        # the face that ends the edge goes on beside the pipe
+        line = [(p, q, x & y) for p, q, x, y in zip(end, end[1:], faces, faces[1:])]
+        for p, q, on in line:
+            if on != {-1}: walk.rim([(p, None), (q, on - {-1})], n, True)
+        if any(on == {-1} for *_, on in line): cap(walk, n, f, at, end, [on == {-1} for *_, on in line], s)
+        return
+    # a flat in line with it, from the pipe to where the edge was
+    walk.rim([(end[0], s.fa), (at, s.fa), (end[-1], s.fb)], n, True)
+    x = _unit(np.cross(normal, np.eye(3)[abs(normal).argmin()]))
+    flat = np.vstack((end, at)) @ np.array([x, np.cross(normal, x)]).T
+    ids = [walk.point(p) for p in end] + [v]
+    from manifold3d import triangulate
+    if (flat[:, 0]*np.roll(flat[:, 1], -1) - flat[:, 1]*np.roll(flat[:, 0], -1)).sum() < 0: flat, ids = flat[::-1], ids[::-1]
+    flip = 1 if outside else -1
+    for t in triangulate([flat], 1e-9*r, False): walk.tri(*(ids[i] for i in t))

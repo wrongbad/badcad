@@ -199,10 +199,10 @@ round an inside corner, a chamfer turns as a cone. `join_type='miter'` runs the 
 ```py
 t     = text('yo', font='monospace')
 yo    = t.offset(1, 'round').extrude(2) - t.extrude(2)
-soft  = yo.chamfer(yo.faces.top & yo.faces.side, 0.4)
+soft  = yo.chamfer(yo.faces.top & yo.faces.side, 0.3)
 
 sharp = t.offset(1, 'miter').extrude(2) - t.extrude(2)
-sharp = sharp.chamfer(sharp.faces.top & sharp.faces.side, 0.4, join_type='miter')
+sharp = sharp.chamfer(sharp.faces.top & sharp.faces.side, 0.3, join_type='miter')
 ```
 
 ![round corners, and mitered ones](img/miter.png)

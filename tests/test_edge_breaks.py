@@ -65,15 +65,12 @@ def test_all_edges_of_an_arm_flush_with_the_back_of_a_post(how):
     # the corners take some of it, but not most
     assert (new.manifold - part.manifold).volume() > .5*inside
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason='the foot hangs over the rounded rim')
 @both
 def test_foot_and_rim_on_a_narrow_ledge(how):
-    """Where the two overlap, a slit was left between them"""
+    """Where the two overlap, a slit was once left between them"""
     part = cube(40, 30, 20) + cube(20, 14, 10).move(10, 3, 20)
-    new = getattr(part, how)(part.faces.sharp(), 2)
-    for y in np.arange(.5, 3, .25):
-        up = np.array([new.contains((20., float(y), float(z))) for z in np.arange(17, 23, .01)])
-        assert (np.diff(up.astype(int)) == 1).sum() == 0, f'a slit at y={y}'
+    with pytest.raises(names.FilletError, match='separate steps, or take a smaller radius'): getattr(part, how)(part.faces.sharp(), 2)
+    assert pieces(getattr(part, how)(part.faces.sharp(), 1)) == 1
 
 @pytest.mark.parametrize('seed', [pytest.param(s, marks=pytest.mark.xfail(
     strict=True, raises=names.FilletError, reason='nothing is left of the chamfer')) if s == 54 else s for s in SEEDS])

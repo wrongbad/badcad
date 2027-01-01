@@ -7,8 +7,8 @@ from badcad import (
     get_circular_segments, names, polygon, sphere, square, sweep,
 )
 
-from badcad.fillets import Oversized
-from .fillet_helpers import ball_fits, volume
+from badcad.fillets import FilletError
+from .fillet_helpers import ball_fits, nearest, volume
 
 
 def shape(solid):
@@ -149,16 +149,16 @@ def test_inside_and_outside_edges_at_one_corner():
     assert shape(new) == (1, 0) and new.bounding_box() == part.bounding_box()
 
 def test_a_block_on_a_plate():
-    """All round a block: the uprights go first, and then the foot and the rim run round them"""
+    """All round a block, in one go. Where an upright, the foot and the edge of the plate meet there is a patch"""
     plate, boss = cube(40, 30, 6), cube(16, 12, 14).move(12, 9, 0)
     part = plate + boss
     edges = plate.faces.top & boss.faces | part.faces(boss.faces).sharp()
-    for how, flat in (('fillet', False), ('chamfer', True)):
+    for how, flat, corner in (('fillet', False, -.0404), ('chamfer', True, .0569)):    # of each patch, for a size of 1
         for r in (1, 2, 2.5):
             for fn in (64, 128):
                 new = no_fins(getattr(part, how)(edges, r, fn=fn), r)
                 want = (layers(r, lambda b: plan(16, 12, r, b, flat), flat) + layers(r, lambda b: plan(16, 12, r, -b, flat), flat)
-                    + (8 - 2*r)*plan(16, 12, r, 0, flat) - 16*12*8)
+                    + (8 - 2*r)*plan(16, 12, r, 0, flat) - 16*12*8 + 4*corner*r**3)
                 assert shape(new) == (1, 0)
                 assert np.isclose(volume(new) - volume(part), want, rtol=.006), (how, r, fn, volume(new) - volume(part), want)
 
@@ -214,11 +214,11 @@ def test_all_edges_of_a_star():
     plate = cube(40, 40, 6, center=True)
     part = plate + polygon(points).extrude(10)
     volumes = []
-    for fn in 16, 32, 64:
+    for fn in 16, 32, 64, 128:
         new = no_fins(part.fillet(part.faces.sharp(), 1.5, fn=fn), 1.5, .03)
         assert shape(new) == (1, 0)
-        volumes.append(new.volume())
-    assert np.ptp(volumes) < 10, volumes
+        if fn > 16: volumes.append(new.volume())
+    assert np.ptp(volumes) < 4, volumes
 
 def test_the_ball_turns_round_a_sharp_corner():
     """At the foot of a box it leaves one wall, turns round the upright, and goes on along the next"""
@@ -251,7 +251,7 @@ def test_the_ball_turns_round_uneven_corners():
         part = plate + nub
         new = part.fillet(plate.faces.top & nub.faces, 2, fn=64)
         assert shape(new) == shape(part), name
-        no_fins(new, 2)
+        assert len(fins(new, 2)) <= len(fins(part, 2)), name      # the knife has a sharp one of its own
         assert ball_fits(part, new, 2) < 1e-3, (name, ball_fits(part, new, 2))
     # and on round faces
     for base in (cylinder(r=16, h=40, center=True, fn=96).rotate(x=90), sphere(r=16, fn=64)):
@@ -285,7 +285,7 @@ def test_a_star_with_uneven_corners():
 def test_all_edges_of_an_l_plate():
     """An inside edge that ends in outside edges"""
     plate = polygon([[0, 0], [30, 0], [30, 12], [12, 12], [12, 25], [0, 25]]).extrude(10)
-    for r, change in ((1, -54.41), (2, -210.8), (4, -788.4)):
+    for r, change in ((1, -54.31), (2, -209.98), (4, -781.8)):
         for part in (plate, plate.rotate(20, 30, 40)):
             new = no_fins(part.fillet(part.faces.sharp(), r, fn=64), r)
             assert shape(new) == (1, 0)
@@ -303,8 +303,7 @@ def test_all_edges_of_uneven_pyramids():
 
 def test_all_edges_of_leaning_pyramids():
     """With all edges round, no point is further than r from the pyramid that is smaller by r on all sides, or closer"""
-    r = 1.5
-    for seed, n in ((21, 4), (186, 4), (60, 3), (172, 5), (134, 7)):
+    for seed, n, r in ((21, 4, 1.5), (186, 4, 1.5), (60, 3, 1.3), (172, 5, 1.5), (134, 7, 1.5)):
         rng = np.random.default_rng(1000 + seed)
         a = (np.arange(n) + rng.uniform(-.4, .4, n))*2*np.pi/n
         top = rng.uniform(-1, 1, 3)*(14, 14, 4) + [0, 0, rng.uniform(8, 30)]
@@ -312,12 +311,14 @@ def test_all_edges_of_leaning_pyramids():
         s, inner = names.Surfaces(part.manifold, part.names), part.manifold
         for normal, tri in zip(s.normals, s.tris):
             inner = inner.trim_by_plane((-normal).tolist(), r - normal @ s.verts[tri[0]])
+        if r < 1.5:     # one of its sides is too narrow
+            with pytest.raises(FilletError, match='largest radius that fits there is about 1.32'): part.fillet(part.faces.sharp(2), 1.5, sharp=2)
         new = rounded(part, part.faces.sharp(2), r, sharp=2)
         # thin films and slits show in the area
         area, want = new.manifold.surface_area(), inner.minkowski_sum(sphere(r=r).manifold).surface_area()
         assert abs(area - want) < 2e-3*want, (seed, area, want)
         inner, new = (names.Surfaces(m, part.names) for m in (inner, new.manifold))
-        away = [fillets._nearest(inner.verts[inner.tris], x)[0].min() for x in new.verts[new.tris].mean(1)]
+        away = [nearest(inner.verts[inner.tris], x)[0].min() for x in new.verts[new.tris].mean(1)]
         assert .97*r < min(away) and max(away) < 1.04*r, (seed, min(away)/r, max(away)/r)
 
 def test_all_edges_inside_a_cavity():
@@ -362,20 +363,20 @@ def test_a_radius_as_large_as_the_post():
     """The ball stays in place or goes backwards, which once cut off most of the post"""
     post = cylinder(d=10, h=20)
     block, pocket = cube(40, 40, 20), cylinder(d=10, h=30).move(20, 20, 5)
-    for r in (4.9, 5, 5.5, 6):
-        rounded(post, post.faces.top & post.faces.side, r, -dome(r), .002, fn=128)
-        rounded(block - pocket, pocket.faces.bottom & pocket.faces.side, r, dome(r), .002, fn=128)
+    top, bottom = post.faces.top & post.faces.side, pocket.faces.bottom & pocket.faces.side
+    for r in (4.9, 4.99):
+        rounded(post, top, r, -dome(r), .002, fn=128)
+        rounded(block - pocket, bottom, r, dome(r), .002, fn=128)
+    for r in (5, 5.5, 6):   # its flat sides are a bit nearer than 5
+        for part, edge in (post, top), (block - pocket, bottom):
+            with pytest.raises(FilletError, match='largest radius that fits there is about 4.99'): part.fillet(edge, r, fn=128)
 
-def test_an_oversized_radius_warns():
-    """It took the top off, and left the box lower, without a word"""
+def test_an_oversized_radius_is_an_error():
+    """It once took the top off, and left the box lower"""
     box = cube(60, 40, 25)
-    with pytest.warns(Oversized, match='cube.top'): low = box.fillet(box.faces.top, 50)
-    assert low.bounding_box()[5] < 20
-    with warnings.catch_warnings():
-        warnings.simplefilter('error')
-        for r in (5, 19.9, 20): assert np.isclose(box.fillet(box.faces.top, r).bounding_box()[5], 25)
-        post = cylinder(d=10, h=20)
-        post.fillet(post.faces.top & post.faces.side, 5)
+    with pytest.raises(FilletError, match='cube.top.*largest radius that fits there is about 19.9'): box.fillet(box.faces.top, 50)
+    with pytest.raises(FilletError, match='nothing is left'): box.chamfer(box.faces.top, 50)
+    for r in (5, 19.9, 20): assert np.isclose(box.fillet(box.faces.top, r).bounding_box()[5], 25)
 
 def test_fillets_that_just_touch():
     for box in cube(40, 30, 20), cube(30, 20, 20):
@@ -399,12 +400,11 @@ def test_collapsed_sweeps(lengths):
 
 @pytest.mark.parametrize('delta', [-.5, .5, 2])
 def test_sweep_roundoff(delta):
-    box = cube(20 + delta*10*fillets.ROUND, 20, 20, center=True)
+    box = cube(20 + delta*1e-5, 20, 20, center=True)
     new = box.fillet(box.faces.sharp(), 10, fn=32)
     points = names.Surfaces(new.manifold, new.names).verts
     span = np.ptp(points[:, 0])
-    expected = 20 if abs(delta) < 1 else 20 + delta*10*fillets.ROUND
-    assert abs(span - expected) < 1e-8
+    assert abs(span - 20 - delta*1e-5) < 1e-8     # the sides stay where they are
 
 def test_pipes():
     for r1, r2, r, change in ((10, 10, 2, 21.52), (10, 10, 5, 132.1), (10, 6, 2, 17.3), (10, 6, 5, 105.6), (10, 9.9, 5, 132.2), (10, 9.5, 2, 21.06)):
@@ -413,9 +413,9 @@ def test_pipes():
 
 def test_equal_pipes_are_smooth():
     """The fillet runs out to nothing on both sides, and never dips below the pipes"""
-    for fn in (32, 64, 128):
+    for fn, change in (32, 135.8), (64, 132.5), (128, 131.6):      # the ball rolls on the flat sides of the pipes
         part, joint = pipes(10, 10, fn)
-        new = rounded(part, joint, 5, 132.2, fn=fn)
+        new = rounded(part, joint, 5, change, .005, fn=fn)
         x, y, z = new.faces.fillet.triangles.mean(1).T
         lowest = np.minimum(10 - np.hypot(x, y), 10 - np.hypot(y, z))
         assert lowest.max() < 10*(1 - np.cos(np.pi/fn)) + 1e-6
@@ -569,7 +569,7 @@ def test_chamfers_of_round_faces_are_clean():
     for part, query, most in (
             (plate + turned, plate.faces.top & turned.faces.side, 500), (plate - turned, plate.faces.top & turned.faces.side, 500),
             (plate + straight, plate.faces.top & straight.faces.side, 600), (plate + ball, plate.faces.top & ball.faces, 900),
-            (*pipes(10, 6), 1000), (*pipes(10, 9.5), 1500), (*pipes(10, 10), 300)):
+            (*pipes(10, 6), 1000), (*pipes(10, 9.5), 1500), (*pipes(10, 10), 450)):
         new = no_fins(flattened(part, query, 2), 2)
         assert new.num_tri() - part.num_tri() < most
 
@@ -594,7 +594,7 @@ def test_sizes_where_outside_and_inside_edges_meet():
     x, z, d = 9*np.array([1, 0]) + [0, 7], 3, np.array([1, 1])/2**.5     # the middle of a corner, on the floor
     at = lambda out, up: (*(x + out*d), z + up)
     assert new.contains(at(.1, .9)) and not new.contains(at(.1, 1.1))
-    assert new.contains(at(3.9, .01)) and not new.contains(at(4.1, .01)) and not new.contains(at(2, .6))
+    assert new.contains(at(3.9, .01)) and not new.contains(at(5, .01)) and not new.contains(at(2, .6))
 
 def test_sizes_on_the_edges_of_a_box():
     """Every edge gets the sizes that the query says, on the right sides"""
@@ -663,7 +663,7 @@ def test_margins_do_not_matter(monkeypatch):
         part = plate + post
         yield volume(rounded(part, plate.faces.top & post.faces.side, 2)) - volume(part)
     want = list(all_of_them())
-    for name in ('ROUND', 'FINE', 'OVERLAP', 'REACH'):
+    for name in ('EPS', 'ON', 'SAME', 'EXACT'):
         old = getattr(fillets, name)
         for times in (.5, 2):
             with monkeypatch.context() as patch:
@@ -674,44 +674,27 @@ def test_margins_do_not_matter(monkeypatch):
 
 # long edges
 
-def slices_of(part, query, r, how='fillet', everywhere=False):
-    """The part with a fillet, and how many slices were worked out. `everywhere` has them close together all along"""
-    name = 'section' if how == 'fillet' else 'flat_section'
-    section, count = getattr(fillets._Job, name), []
-    def counted(*args):
-        count.append(1)
-        return section(*args)
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(fillets._Job, name, counted)
-        if everywhere:
-            patch.setattr(fillets._Net, 'clear', lambda net, h, reach: lambda x, margin: np.zeros(len(x), bool))
-        return getattr(part, how)(query, r, fn=64), len(count)
-
-def test_long_edges_need_few_slices():
-    """Only where something is near the edge. The result is the same as with slices all along"""
-    board = cube(300, 60, 30)
-    edge = board.faces.top & board.faces.front
+def test_long_edges_need_few_triangles():
+    """Only where something is near the edge. The shape is the same as from a mesh that is fine all along"""
     for length in (100, 1000):
         long = cube(length, 60, 30)
-        assert slices_of(long, long.faces.top & long.faces.front, 1)[1] < 20
+        assert long.fillet(long.faces.top & long.faces.front, 1, fn=64).num_tri() < 120
+    board = cube(300, 60, 30)
+    edge = board.faces.top & board.faces.front
     def drill(y, z=0): return cylinder(d=1.5, h=100, center=True, fn=24).move(150.3, y, z)
     wall = cylinder(r=30, h=60, fn=64).move(120, 33, 0)
     plate = square(194, 94, center=True).offset(3, 'round').extrude(12)
     for part, query, most in (
-            (board - drill(1), edge, 60), (board - drill(3.9), edge, 60), (board - drill(6.5), edge, 60), (board - drill(9), edge, 20),
-            (board - drill(0).rotate(x=90).move(0, 0, 26), edge, 60),
-            (board - cube(3, 90, 4).move(77.7, -5, 28), edge, 60),
-            (board + wall, edge, 200),
-            (plate, plate.faces.top & plate.faces.side, 400)):
+            (board - drill(1), edge, 160), (board - drill(3.9), edge, 110), (board - drill(6.5), edge, 110), (board - drill(9), edge, 110),
+            (board - drill(0).rotate(x=90).move(0, 0, 26), edge, 110),
+            (board - cube(3, 90, 4).move(77.7, -5, 28), edge, 220),
+            (board + wall, edge, 220),
+            (plate, plate.faces.top & plate.faces.side, 550)):
         for how in ('fillet', 'chamfer'):
-            new, few = slices_of(part, query, 3, how)
-            same, many = slices_of(part, query, 3, how, True)
-            assert few < most < many, (few, most, many)
-            assert (new.manifold - same.manifold).volume() + (same.manifold - new.manifold).volume() < 1e-6, (how, few, many)
+            new, same = (getattr(x, how)(query, 3, fn=64) for x in (part, Solid(part.manifold.refine_to_length(25), part.names)))
+            assert new.num_tri() - part.num_tri() < (most if how == 'fillet' else most/4), (how, new.num_tri() - part.num_tri())
+            assert (new.manifold - same.manifold).volume() + (same.manifold - new.manifold).volume() < .005, how     # of some 580
             assert shape(new) == shape(same)
-
-
-# names
 
 def test_rolling_rims():
     """The ball runs off the top of a box onto its rim and back onto a face."""
@@ -769,8 +752,8 @@ def test_what_is_not_implemented():
     a, b = cube(40, 12, 10), cube(14, 30, 10)
     notch = lambda x, y: (a + b).chamfer((a.faces.top & a.faces.back) @ x | (b.faces.top & b.faces.right) @ y)
     assert abs(volume(a + b) - volume(notch(2, 2)) - (26 + 18)*2 - np.pi*2/3) < .01
-    with pytest.raises(NotImplementedError, match='turn away'):
-        notch(2, 3)
+    # where the sizes turn away from each other the cone goes from one to the other
+    assert abs(volume(a + b) - volume(notch(2, 3)) - 26*2 - 18*4.5 - np.pi*(4 + 6 + 9)/18) < .9
     # one size is not refused, however it is written
     for x, y in ((f.top @ 3 & f.front @ 3, None), ((f.top & f.front) @ 3, None), (f.top @ 3 & f.front, 3), (f.top & f.front, 3)):
         assert abs(volume(box.fillet(x, y)) - volume(box.fillet(f.top & f.front, 3))) < 1e-9

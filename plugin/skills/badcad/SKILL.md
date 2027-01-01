@@ -54,8 +54,8 @@ into one `fillet` or `chamfer` call. Chamfer both ends of extrusions unless told
 
 ## Asserts can check for errors
 
-badcad raises no error for a cut that misses. A fillet so large that it eats into the part gives at most
-an `Oversized` warning. Both show in the bounds and the volume:
+badcad raises no error for a cut that misses, but it shows in the bounds and the volume. A fillet or chamfer
+that does not fit raises a `FilletError` that names the edges.
 
 ```py
 print(part)                       # bounds, volume and triangle count
