@@ -84,3 +84,11 @@ save_3mf('box.3mf', [('box', part, '#6aa0c8')])       # several parts, with name
 STEP needs exact surfaces: call `engine('opencascade')` before the first primitive, and
 `part.step('box.step')` at the end. That engine is slower, and can't do threads or most hulls. A mesh
 can't be turned into STEP afterwards.
+
+For interactive demos and movies, export a GLB with named parts and materials.
+See `python -m badcad.docs Scene Animation`. Use groups as pivots and reuse solids
+to share geometry. Add independent clips with `scene.add(clip)`. In
+`for f in clip.frames(61): f[wheel].rotate(z=360*f.t)`, each sample starts from
+the rest pose. The viewer chooses playback and whether to honor loop or control hints.
+Choose a renderer for the environment, inspect frames, and check framing, lighting
+and anti-aliasing before delivery. Keep using PNG for quick modeling checks.
