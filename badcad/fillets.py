@@ -550,6 +550,12 @@ class _Job:
         for path, _ in paths: _names.one_size([net.two(h) for h in path], self.kind)
         corners = {int(v) for path, closed in paths if not closed for v in (net.start[path[0]], net.end[path[-1]])}
 
+        if not self.flat and not again and np.array_equal(net.wall, net.chosen) and any(
+                len(net.walls_at(v)) == 6 for v in corners):
+            from .junctions import stitch
+            result = stitch(part, net, self)
+            if result is not None: return result
+
         # Where outside and inside edges meet, the rarer kind goes first, and the rest run round it
         first = set()
         for v in corners:

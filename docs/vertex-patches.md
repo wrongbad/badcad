@@ -63,3 +63,19 @@ rays for residual sharp segments on the cross, including rotated copies.
 Volume invariance alone misses the current three surviving inside edges.
 Exercise straight, separating and mitered pairs, small available lengths,
 reversed orientation, the boss, pocket, star and skipped joint seeds.
+
+## First implementation
+
+The direct path in junctions.py covers fully selected right-angle meshes
+with alternating six-way corners and same-sign trihedra. It constructs a
+quarter circle per outgoing half-edge, shares each contact with the next
+arc, and bridges opposite profiles in reverse order. The old planar
+triangles shrink to the new contact vertices. Trihedra use spherical
+octants. Other configurations continue through the existing engine.
+
+For the saddle, patch.py minimizes bending along each projected radius
+with a cubic Hermite height instead of solving a global Laplacian system.
+Each spoke starts with zero slope at the center and ends in the supplied
+tangent plane. This requires a single-valued radial projection. It does
+not solve arbitrary loops or guarantee curvature continuity. Two-edge
+gap and miter unification remains future work.
