@@ -61,11 +61,13 @@ def trace(job, sides, start):
 
     first = at(start['c'], start['tan'])
     path = [first]
+    # Abort a walk that never returns to its starting section.
     for _ in range(10000):
         x = path[-1]
         c, t = x['c'], x['tan']
         distance = step
-        if all(len(f) == 1 for f in x['support']):
+        straight = all(len(f) == 1 for f in x['support'])
+        if straight:
             # Both contacts translate at exactly the speed of the centre.
             distance = min(side.travel(q, t) for side, q in zip(sides, (x['a'], x['b'])))
             check(np.isfinite(distance) and distance > 0)
@@ -75,7 +77,7 @@ def trace(job, sides, start):
         y = at(c + distance*t, t)
         # While turning, bracket each change of support. Keep the point on
         # the crease so neither rim cuts diagonally across two faces.
-        if x['support'] != y['support']:
+        if not straight and x['support'] != y['support']:
             lo, hi = 0., distance
             while hi-lo > eps/8:
                 mid = (lo+hi)/2
@@ -134,7 +136,7 @@ def trim_rim(path, surface, side, key, job):
         for x in block:
             t = np.clip((x[key]-a) @ d / max(d @ d, 1e-300), t, 1.)
             x[key] = a + t*d
-            check(np.linalg.norm(x[key]-x['c']) <= job.r + 2*job.step**2/job.r)
+            check(np.linalg.norm(x[key]-x['c']) <= job.r + min(.02*job.r, 2*job.step**2/job.r))
 
 
 def stitch(part, net, job, path):
@@ -170,13 +172,14 @@ def stitch(part, net, job, path):
     # Split the original edges at rim contacts, once for both incident faces.
     border = {}
     cuts = np.array(sorted(cuts))
-    for h in np.flatnonzero((net.facet[np.arange(len(net.twin))//3] != net.facet[net.twin//3]) & ~net.chosen):
+    between = np.repeat(net.facet, 3) != net.facet[net.twin//3]
+    for h in np.flatnonzero(between & ~net.chosen):
         a, b = net.start[h], net.end[h]
         d, q = V[b]-V[a], V[cuts]-V[a]
         length = np.linalg.norm(d)
         check(length > eps)
         t = q @ d / length
-        on = (t>eps) & (t<length-eps) & (np.linalg.norm(q-t[:, None]*(d/length), axis=1)<eps)
+        on = (t > eps) & (t < length-eps) & (np.linalg.norm(q-t[:, None]*(d/length), axis=1) < eps)
         points = [a, *cuts[on][np.argsort(t[on])], b]
         for u, v in zip(points, points[1:]): border[u, v] = net.facet[h//3]
 
@@ -186,7 +189,7 @@ def stitch(part, net, job, path):
     for (u, v), f in border.items(): edges[f, u] = v
     todo, rim = [], set()
     for u, v, common in rims:
-        f = border.get((u, v)) if len(common)>1 else next(iter(common))
+        f = border.get((u, v)) if len(common) > 1 else next(iter(common))
         check(f in common)
         edges[f, u] = v
         rim.add((u, v))
@@ -208,7 +211,7 @@ def stitch(part, net, job, path):
                 todo.append((border[v, u], v))
             u = v
             if u == start: break
-        check(len(loop)>=3)
+        check(len(loop) >= 3)
         polygons.setdefault(f, []).append(loop)
     tris, parent = [], []
     for f, loops in polygons.items():
@@ -224,6 +227,7 @@ def stitch(part, net, job, path):
     tris.extend(strip_mesh(V, rows, path, job))
     manifold, table = names.stitched(net.s, part.names, V, np.array(tris), parent, job.kind)
     check(not manifold.is_empty() and manifold.volume() > part.manifold.volume())
+    check(manifold.genus() == part.manifold.genus())
     return _solid(manifold, table)
 
 
@@ -238,11 +242,11 @@ def strip_mesh(V, rows, path, job):
     strip = np.array(strip)
     # Each normal should face its rolling centre
     center = np.zeros_like(V)
-    center[rows] = np.array([s['c'] for s in path])[:,None]
+    center[rows] = np.array([s['c'] for s in path])[:, None]
     normal = (center[strip]-V[strip]).mean(1)/job.r
-    a,b,c=V[strip].transpose(1,0,2)
-    n=np.cross(b-a,c-a)
-    bad = np.sum(n*normal,axis=1) < .35*np.linalg.norm(n,axis=1)
+    a, b, c = V[strip].transpose(1, 0, 2)
+    n = np.cross(b-a, c-a)
+    bad = np.sum(n*normal, axis=1) < .35*np.linalg.norm(n, axis=1)
     if not bad.any(): return strip
     # Leave straight spans intact. If the boundary still doubles back,
     # widen the patch before trying again.

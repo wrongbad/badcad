@@ -693,6 +693,19 @@ def test_long_edges_need_few_slices():
 
 # names
 
+def test_rolling_rims():
+    """The ball runs off the top of a box onto its rim and back onto a face."""
+    from .joints import joint
+    part, seam, r = joint(10)
+    for scale in (.1, 10):
+        moved = part.scale(scale, scale, scale).move(2, 3, 4)
+        new = no_fins(rounded(moved, seam, scale*r), scale*r)
+        for faces in (seam._a, seam._b):
+            rim, = new.edges(faces & new.faces.fillet)
+            assert rim.closed
+        with pytest.raises(NameNotFound, match='do not touch'): new.edges(seam)
+
+
 def test_names():
     plate, post = cube(40, 40, 6, center=True).named('plate'), cylinder(r=8, h=20, fn=48).named('post')
     part = rounded(plate + post, plate.faces.top & post.faces.side, 2)
