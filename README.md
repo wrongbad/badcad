@@ -119,8 +119,7 @@ spring = sweep(circle(d=2.5), helix)
 ![extrude, revolve, loft and sweep](img/sweeps.png)
 
 ```py
-hexagon = circle(r=5, fn=6).offset(1, 'round')
-head = hexagon.extrude(4)
+head = circle(r=5, fn=6).offset(1, 'round').extrude(4)
 head = head.chamfer(head.faces.top | head.faces.bottom, 0.8)
 bolt = threads(d=8, h=16, pitch=1) + head.move(0, 0, 15)
 bolt.align(x=0, y=0, z=0).rotate(x=-60)
