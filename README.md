@@ -306,7 +306,7 @@ see `python -m badcad.docs engine Solid.meshed` for switching and converting.
 
 # scenes and motion
 
-`part.glb('part.glb')` writes one solid for a 3D viewer. for an assembly, add the parts to a scene.
+`Scene(part).glb('part.glb')` writes one solid for a 3D viewer. for an assembly, add the parts to a scene.
 here's a crank you can spin or take apart
 
 ```py

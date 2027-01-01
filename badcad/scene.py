@@ -151,6 +151,7 @@ class Node(_Pose):
 
 class Scene:
     """Build a binary glTF scene in mm and degrees, with z up.
+    Scene(a, b) adds two solids. Use add() for names, materials and animation.
 
     ```py
     scene = Scene()
@@ -162,9 +163,11 @@ class Scene:
     data = scene.glb()
     ```
     """
-    def __init__(self):
+    def __init__(self, *solids):
         self._root = Node()
         self._clips = []
+        for solid in solids:
+            self.add(solid)
 
     def add(self, solid, name=None, color=None, material=None, extras=None):
         """Add a solid and return its node, or attach a named Animation."""

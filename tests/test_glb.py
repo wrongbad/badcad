@@ -29,7 +29,8 @@ def unpack(data):
 def test_single(tmp_path, engine):
     solid = cube(10, 20, 30)
     path = tmp_path / 'single.glb'
-    assert solid.glb(path) is solid
+    scene = Scene(solid)
+    assert scene.glb(path) is scene
     doc, read = unpack(path.read_bytes())
     assert doc['nodes'][0]['scale'] == [.001]*3
     assert np.allclose(doc['nodes'][0]['rotation'], [-.5**.5, 0, 0, .5**.5])
@@ -39,7 +40,10 @@ def test_single(tmp_path, engine):
     assert np.allclose(read(attrs['POSITION']).max(axis=0), [10, 20, 30])
     assert len(np.unique(read(attrs['NORMAL']).round(5), axis=0)) == 6
     assert read(primitive['indices']).max() < len(read(attrs['POSITION']))
-    unpack(solid.glb())
+    assert scene.glb() == path.read_bytes()
+    pair, _ = unpack(Scene(solid, solid).glb())
+    assert len(pair["nodes"][0]["children"]) == 2
+    assert len(pair["meshes"]) == 1
 
 
 def test_instancing():
