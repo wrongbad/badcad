@@ -129,7 +129,9 @@ class Solid:
     def chamfer(self, query, r=None, sharp=40, uneven=None, fn=0):
         """Bevel selected edges. Like `fillet()`, but cuts a flat face named
         `chamfer.side` at distance `r` along both adjacent faces. Assign a
-        size to each face for an asymmetric bevel.
+        size to each face for an asymmetric bevel. Around an inside corner, as
+        at the rim of a pocket, it keeps its distance and turns as a cone. With
+        the opencascade engine the flats meet in a sharp ridge there.
 
         ```py
         block = cube(30, 20, 8)

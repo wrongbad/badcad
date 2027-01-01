@@ -68,6 +68,7 @@ def layers(r, area, flat=False):
 
 def plan(a, b, r, back, flat=False):
     """The area of an a x b rectangle with corners done by r, and then with all its walls moved out by `back`"""
+    if flat and back > 0: return a*b - 2*r*r + (2*(a + b) - (8 - 4*2**.5)*r)*back + np.pi*back**2    # round its corners
     if flat: return (a + 2*back)*(b + 2*back) - 2*(r + (2 - 2**.5)*back)**2
     return (a + 2*back)*(b + 2*back) - (4 - np.pi)*(r + back)**2
 
@@ -226,11 +227,11 @@ def test_the_ball_turns_round_a_sharp_corner():
     for r in (1, 2, 4):
         for fn, within in ((64, .008), (128, .002)):
             no_fins(rounded(part, foot, r, CORNER*r*r*56 + ring(0, r, 1), within, fn=fn), r)
-    # the same for the rim of a pocket, and the chamfer keeps its ridge
+    # the same for the rim of a pocket, and a chamfer turns as a cone
     box = cube(40, 30, 20)
     hole = cube(20, 16, 10).move(10, 7, 10)
     no_fins(rounded(box - hole, box.faces.top & hole.faces, 2, -CORNER*4*72 - ring(0, 2, 1), .008), 2)
-    flattened(part, foot, 2, 2*56 + 4*8/3)
+    flattened(part, foot, 2, 2*56 + np.pi*8/3)
 
 def test_the_ball_turns_round_uneven_corners():
     plate = cube(40, 40, 6, center=True).move(0, 0, -3)
@@ -480,6 +481,29 @@ def test_chamfer_of_uneven_corners():
     flattened(*crumpled(2.5, 48, 40, .5), 2)
 
 
+def test_chamfer_reaches_no_further_into_sharp_corners():
+    """Round a wedge, as a foot or as a hole, the flat is as wide at the corners as along the walls, however sharp they are"""
+    plate, round_ = cube(80, 80, 8, center=True), cylinder(r=20, h=60, center=True).rotate(x=90)
+    for angle in (10, 30, 60, 90, 120):
+        t = np.radians(angle)
+        points = np.array([[0, 0], [25, 0], [25*np.cos(t), 25*np.sin(t)]])
+        around = np.linalg.norm(points - np.roll(points, 1, 0), axis=1).sum()
+        wedge = polygon(points).extrude(40, center=True)
+        rim, want = plate.faces.top & wedge.faces.side, 2*around + np.pi*8/3
+        new = flattened(plate - wedge, rim, 2, -want)
+        tip = np.array([np.cos(t/2), np.sin(t/2)])
+        assert new.contains((*(-2.02*tip), 3.99)) and not new.contains((*(-1.96*tip), 3.99)) and new.contains((*(-1.1*tip), 2.99))
+        flattened(plate + wedge, rim, 2, want)
+    # also where the walls lean, and on a round face, without any crumbs left at the corners
+    for angle in (30, 60, 90):
+        t = np.radians(angle)
+        wedge = polygon([[0, 0], [20, 0], [20*np.cos(t), 20*np.sin(t)]]).rotate(-angle/2).move(-8)
+        post, nail = wedge.extrude(40, center=True).rotate(x=15), wedge.extrude(40)
+        for base, tool, top in (plate, post, plate.faces.top), (round_, nail, round_.faces.side):
+            for part in (base - tool, base + tool):
+                no_fins(flattened(part, top & tool.faces.side, 1.5), 1.5)
+
+
 # chamfers with two sizes. Some of these are by Johnathon Selstad, from #24
 
 def test_two_sizes_on_one_edge():
@@ -521,10 +545,10 @@ def test_two_sizes_at_corners():
     new = flattened(box, (f.top & f.front | f.top & f.right | f.front & f.right) & (f.right @ 1.5 | three))
     assert not new.contains((20, 1, 19.9)) and new.contains((20, .1, 18.4))
     ell = polygon([(0, 0), (40, 0), (40, 12), (14, 12), (14, 30), (0, 30)]).extrude(10)
-    flattened(ell, ell.faces.top @ 3 & ell.faces.side @ 1.5, None, -(140*1.5*3/2 - (5-1)*1.5*3**2/3), 1e-6)
+    flattened(ell, ell.faces.top @ 3 & ell.faces.side @ 1.5, None, -(140*1.5*3/2 - (5 - np.pi/4)*1.5*3**2/3), 1e-4)
     block, plate = square(20, 16, center=True).extrude(14), cube(60, 60, 6, center=True)
     foot = plate.faces.top @ 5 & block.faces.side @ 2
-    flattened(plate + block, foot, None, 72*5 + 4*2*5**2/3, 1e-5)
+    flattened(plate + block, foot, None, 72*5 + np.pi*2*5**2/3, 1e-3)
 
 def test_sizes_where_outside_and_inside_edges_meet():
     """The short edges round the corners of the block have the same sizes as the long ones, each on the right side"""
@@ -696,7 +720,7 @@ def test_what_is_not_implemented():
         (a + b).chamfer((a.faces.top & a.faces.front) @ 1 | (b.faces.top & b.faces.front) @ 2)
     a, b = cube(40, 12, 10), cube(14, 30, 10)
     notch = lambda x, y: (a + b).chamfer((a.faces.top & a.faces.back) @ x | (b.faces.top & b.faces.right) @ y)
-    assert abs(volume(a + b) - volume(notch(2, 2)) - (26 + 18)*2 - 8/3) < 1e-4
+    assert abs(volume(a + b) - volume(notch(2, 2)) - (26 + 18)*2 - np.pi*2/3) < .01
     with pytest.raises(NotImplementedError, match='turn away'):
         notch(2, 3)
     # one size is not refused, however it is written

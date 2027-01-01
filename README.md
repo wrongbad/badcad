@@ -232,7 +232,8 @@ more shapes in [docs/fillets.md](docs/fillets.md)
 # chamfers
 
 `chamfer` takes the same edges, and makes a flat in place of the arc. it cuts back by the same distance on both faces, whatever
-their angle
+their angle. round an inside corner, as at the rim of a pocket, it keeps that distance too, so sharp corners are not cut deeper
+(`opencascade` runs the flats on until they meet)
 
 ```py
 plate = cube(40, 30, 10, center=True)

@@ -7,7 +7,8 @@ arc from one contact to the other. The slices make a tool, which is cut off an
 outside edge or added to an inside edge. 
 
 A chamfer needs no ball. A slice goes straight between two points, one on each 
-face, that are at a given distance from the edge.
+face, that are at a given distance from the edge. Where the edge turns a corner
+and a ball would roll round it, the flat goes round it too, as a cone.
 
 There are three choices, all of them arguments of `fillet`: which bends are 
 sharp, which folds are only an uneven face, and how fine the arcs are. The 
@@ -575,6 +576,8 @@ class _Job:
                 v = int(net.start[path[0]]), int(net.end[path[-1]])
                 slices = self.align(net, slices, closed, sign, [not closed and self.fades(net, faces[x]) for x in v])
             runs.append(([] if closed else [path[0], int(net.twin[path[-1]])], sign, slices))
+        cones = self.cones(net, faces, runs) if self.flat else {}
+        for _, tool, sign in cones.values(): (cut if sign > 0 else add).append(tool)
         turned = {}
         for sign, two, slices in [] if self.flat else self.turns(net, faces, runs):
             ball = self.path_of(slices, two)
@@ -588,7 +591,7 @@ class _Job:
                     balls.append(turned[h][2])
                 else:
                     out = slices[-1]['tan'] if e else -slices[0]['tan']
-                    planes[e][:], more[e] = self.end_planes(net, faces[int(net.start[h])], h, out, sign)
+                    planes[e][:], more[e] = self.end_planes(net, faces[int(net.start[h])], h, out, sign, cones)
             for tool in self.tool(slices, not way, sign, planes, more):
                 (cut if sign > 0 else add).append(Manifold.batch_boolean([tool, *balls], OpType.Subtract) if balls else tool)
         for v, around in faces.items():
@@ -698,7 +701,7 @@ class _Job:
         n = np.array([self.normal(net, tris) for _, tris, _ in around])
         return (n @ n.T).min() > self.sharp
 
-    def end_planes(self, net, around, h, out, sign):
+    def end_planes(self, net, around, h, out, sign, cones):
         """The planes that cut a tool to shape at a corner, and how far the tool has to go on before that"""
         q, r = len(around), self.r
         if q < 2 or (self.follow or self.flat) and self.fades(net, around): return [], 0
@@ -709,11 +712,14 @@ class _Job:
         for face, j, beyond in (i, (i+1) % q, (i+1) % q), (i-1, (i-1) % q, (i-2) % q):
             other = around[j][0]    # the next edge along a face that both share
             if not net.chosen[other] or net.convex[other] != net.convex[h]: continue
-            if q == 2 or self.angle(net, v, around[face][1]) > np.pi*(1 + FINE):    # the edges turn away from each other: go on to the plane halfway
+            if q == 2 or self.angle(net, v, around[face][1]) > np.pi*(1 + FINE):    # the edges turn away from each other: go on to the cone between them, or the plane halfway
                 if net.two(h) != net.two(other)[::-1]:    # one has the face on its left, and the other on its right
                     raise NotImplementedError(f'chamfers of different sizes that turn away from each other, as at {_at(at)}, '
                         'are not implemented on the manifold engine')
-                n = _unit(-out - _unit(net.P[net.end[other]] - at))
+                if h in cones and other in cones:
+                    n = cones[h][0]
+                    n = -n if n @ out > 0 else n
+                else: n = _unit(-out - _unit(net.P[net.end[other]] - at))
                 planes.append((n, n @ at - ROUND*r))    # a little past it, or rounding would leave a slit between the two
                 skip.add(beyond)
         for j, (_, tris, _) in enumerate(around):
@@ -724,6 +730,53 @@ class _Job:
                 if n @ out > 0: planes.append((-n, -(n @ at + (past if sign > 0 else 0))))
                 else: planes.append((n, n @ at - (0 if sign > 0 else past)))
         return planes, REACH*r if planes else 0
+
+    def cones(self, net, faces, runs):
+        """
+        Where two edges of a face turn away from each other, the flat turns round the corner at its own distance from it, as
+        the ball of a fillet does. Without that, the two flats would only meet far out, and ever further the sharper the
+        corner is. Gives {edge: (normal of the plane where its flat ends and the cone begins, cone, sign)}
+        """
+        r, ends, out = self.r, {}, {}
+        for way, sign, slices in runs:
+            for h, s, z in zip(way, (slices[0], slices[-1]), ('ab', 'ba')): ends[h] = sign, s, z    # left and right of h
+        for v, around in faces.items():
+            if len(around) != 3 or self.fades(net, around): continue
+            for i, (h, tris, g) in enumerate(around):
+                upright, at = around[i-1][0], net.P[v]    # the walls on both sides meet here
+                if not (h in ends and g in ends and ends[h][0] == ends[g][0]) or net.two(h) != net.two(g)[::-1]: continue
+                if self.angle(net, v, tris) < np.pi*(1 + FINE): continue
+                sign, n, down = ends[h][0], self.normal(net, tris), net.way(upright)
+                rims, feet, normals = [], [], []
+                for x in h, g:
+                    (_, s, z), along = ends[x], net.way(x)
+                    a, b = (s[y] - at for y in (z if x == h else z[::-1]))    # a is on the face that they share
+                    flat = np.cross(b - a, along)
+                    rims.append(a)
+                    feet.append((a @ flat)/(down @ flat) if abs(down @ flat) > ROUND*np.linalg.norm(flat) else -1)
+                    normals.append(_unit(np.cross(a, down)))
+                if min(feet) <= 0: continue
+                a, b = (x - (x @ n)*n for x in rims)
+                far, far_b = np.linalg.norm(a), np.linalg.norm(b)
+                a, side = a/far, np.cross(n, a/far)
+                angle = np.arctan2(b @ side, b @ a) % (2*np.pi)
+                if angle > np.pi*(1 + FINE): continue
+                floor, rows = _Faces(net, tris, at, 2*max(far, far_b), False), []
+                for t in np.linspace(0, 1, max(1, int(np.ceil(angle/self.turn - ROUND))) + 1):
+                    x = at + (far + (far_b-far)*t)*(np.cos(t*angle)*a + np.sin(t*angle)*side)
+                    rows.append((floor.nearest(x, r)[2], at + (feet[0] + (feet[1]-feet[0])*t)*down))
+                rows[0], rows[-1] = (at + rims[0], rows[0][1]), (at + rims[1], rows[-1][1])
+                # A round face can come up between the corner and the rim, or between two points of the rim
+                line = np.array([x for x, _ in rows])
+                between = np.vstack([at + (line-at)*t for t in (.25, .5, .75)] + [(line[1:] + line[:-1])/2])
+                bulge = 1.5*max(floor.nearest(x, r)[0] for x in between)
+                up = sign*(OVERLAP*r + max(bulge, *(ends[x][1]['bulge'] for x in (h, g))))*down/(down @ n)    # along the planes
+                mid = np.cos(angle/2)*a + np.sin(angle/2)*side
+                tip = at + (1 if sign > 0 else 5)*(up - OVERLAP*r*mid)
+                tool = Manifold.batch_boolean([Manifold.hull_points(np.array([tip, at, a, a+up, c, b, b+up, d]))
+                    for (a, c), (b, d) in zip(rows, rows[1:])], OpType.Add)
+                for x, normal in zip((h, g), normals): out[x] = normal, tool, sign
+        return out
 
     def angle(self, net, v, tris):
         """The angle of a face at a corner"""

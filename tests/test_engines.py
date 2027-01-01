@@ -128,7 +128,10 @@ def test_sizes_on_edges():
 @pytest.mark.parametrize('add', [True, False], ids=['union', 'cut'])
 @pytest.mark.parametrize('sizes', [(2, 2), (1, 2)], ids=['equal', 'unequal'])
 def test_chamfer_round_a_leaning_post(lean, add, sizes):
-    """Both engines agree. The flats meet at the corners, where a slit between them once made manifold lose whole corners"""
+    """
+    Both engines agree, but for the corners. There the flats of opencascade run on until they meet, and those of manifold 
+    turn round the corner as a cone. A slit between them once made manifold lose whole corners
+    """
     turn = np.arange(4)*np.pi/2 + .3
     found = []
     for engine in ('manifold', 'opencascade'):
@@ -137,6 +140,14 @@ def test_chamfer_round_a_leaning_post(lean, add, sizes):
         post = polygon(12*np.c_[np.cos(turn), np.sin(turn)]).extrude(40, center=True).rotate(y=lean)
         part = plate + post if add else plate - post
         found.append(part.chamfer(plate.faces.top @ sizes[0] & post.faces.side @ sizes[1]).volume() - part.volume())
+    tilt, middle = np.radians(lean), turn + np.pi/4
+    outline = np.c_[np.cos(turn)/np.cos(tilt), np.sin(turn)]    # of the post, where it goes through the top
+    along = np.roll(outline, -1, 0) - outline
+    along /= np.linalg.norm(along, axis=1)[:, None]
+    bend = np.arccos((along*np.roll(along, 1, 0)).sum(1))
+    high = sizes[1]*np.sqrt(1 - (np.cos(middle)*np.sin(tilt))**2)    # how far up each wall the flat goes
+    ridge = (sizes[0]**2*(np.tan(bend/2) - bend/2)*(high + np.roll(high, 1))/6).sum()
+    found[1] -= ridge if add else -ridge
     assert found[0] == pytest.approx(found[1], rel=2e-3) and (found[0] > 0) == add
 
 def test_no_triangles_until_asked():
