@@ -785,10 +785,8 @@ def test_crumpled_faces_are_never_skipped():
     """The fillet round this joint was once lost without a word, since each end of it cut away all the rest"""
     rounded(*crumpled(2.5, 64, 64, 1), 1, 5.7, .05)
 
-@pytest.mark.xfail(strict=True, reason='a tunnel far too small to see is left between the fillet and the folds')
 def test_crumpled_faces_other_way():
     rounded(*crumpled(2.5, 64, 64, -1), 2)
 
-@pytest.mark.xfail(strict=True, reason='deep folds count as edges and break the joint into six pieces, one of which cannot be cut to shape')
 def test_crumpled_faces_with_deep_folds():
     rounded(*crumpled(5, 32, 24, 1.5), 2)

@@ -46,8 +46,22 @@ def fillet(part, query, r, sharp=40, uneven=None, fn=0, kind='fillet', miter=1):
     # Slices that follow the creases of the mesh give clean rims. But crumpled faces have no order to follow, which 
     # may leave crumbs or tunnels. So if the part gets more or fewer pieces or tunnels, compare with plain slices
     # A chamfer has no ball that needs an order
-    for follow in (False,) if job.flat else (True, False):
-        job.follow = follow
+    follows = (False,) if job.flat else (True, False)
+    fold_tolerance = job.uneven
+    attempts = [(follow, fold_tolerance, OVERLAP) for follow in follows]
+    if not job.flat:
+        # A tool can leave a narrow gap where it nearly touches a folded face.
+        # Extend the tool behind its contacts without changing the fillet arc.
+        attempts.extend((follow, fold_tolerance, .01) for follow in follows)
+        if uneven is None:
+            # Same-face folds can split an otherwise continuous selected run.
+            attempts.extend((follow, least/5, OVERLAP) for follow in follows)
+    for follow, tolerance, overlap in attempts:
+        if best is None and overlap != OVERLAP:
+            continue
+        if best is not None and tolerance > fold_tolerance:
+            break
+        job.follow, job.uneven, job.overlap = follow, tolerance, overlap
         try:
             new = job.fillet(part, mask, sizes)
         except FilletError as e:
@@ -539,6 +553,7 @@ class _Job:
         self.k = 1 if self.flat else max(2, int(np.ceil(fn*bend/(2*np.pi) - ROUND)))
         self.step, self.sagitta = 2*np.pi*r/fn, r*(1 - np.cos(np.pi/fn))
         self.turn = 2*np.pi/fn
+        self.overlap = OVERLAP
 
     def fillet(self, part, mask, sizes):
         new = self.round(part, mask, sizes)
@@ -587,9 +602,9 @@ class _Job:
                 v = int(net.start[path[0]]), int(net.end[path[-1]])
                 slices = self.align(net, slices, closed, sign, [not closed and self.fades(net, faces[x]) for x in v])
             runs.append(([] if closed else [path[0], int(net.twin[path[-1]])], sign, slices))
-        # If a whole run rests on an extension of a face, trace the actual contact
-        # curves around the seam before trying to trim the tools at its ends.
-        if missed and self.follow and not again and all(sign < 0 for _, sign, _ in runs):
+        # Trace across run boundaries as well as contacts beyond a face.
+        # A single supported run already has a continuous pair of rims.
+        if (missed or len(runs) > 1) and self.follow and not again and all(sign < 0 for _, sign, _ in runs):
             from .rolling import roll
             new = roll(part, net, self, runs)
             if new is not None: return new
@@ -745,7 +760,7 @@ class _Job:
             if j in mine or j in skip: continue
             for n in {net.facet[t]: net.n[t] for t in tris}.values():
                 if any(n @ self.normal(net, around[x][1]) > PARALLEL for x in mine): continue
-                past = OVERLAP*r/2    # a cut goes on a little into the open, and what is added a little into the part
+                past = self.overlap*r/2    # a cut goes on a little into the open, and what is added a little into the part
                 if n @ out > 0: planes.append((-n, -(n @ at + (past if sign > 0 else 0))))
                 else: planes.append((n, n @ at - (0 if sign > 0 else past)))
         return planes, reach if planes else 0
@@ -789,9 +804,9 @@ class _Job:
                 line = np.array([x for x, _ in rows])
                 between = np.vstack([at + (line-at)*t for t in (.25, .5, .75)] + [(line[1:] + line[:-1])/2])
                 bulge = 1.5*max(floor.nearest(x, r)[0] for x in between)
-                up = sign*(OVERLAP*r + max(bulge, *(ends[x][1]['bulge'] for x in (h, g))))*down/(down @ n)    # along the planes
+                up = sign*(self.overlap*r + max(bulge, *(ends[x][1]['bulge'] for x in (h, g))))*down/(down @ n)    # along the planes
                 mid = np.cos(angle/2)*a + np.sin(angle/2)*side
-                tip = at + (1 if sign > 0 else 5)*(up - OVERLAP*r*mid)
+                tip = at + (1 if sign > 0 else 5)*(up - self.overlap*r*mid)
                 tool = Manifold.batch_boolean([Manifold.hull_points(np.array([tip, at, a, a+up, c, b, b+up, d]))
                     for (a, c), (b, d) in zip(rows, rows[1:])], OpType.Add)
                 for x, normal in zip((h, g), normals): out[x] = normal, tool, sign
@@ -837,7 +852,7 @@ class _Job:
         past = [self.leaves(sides[0], row) for row in (first, last)]
         if None in past: return None
         x, y = _backwards([_at_length(first, -past[0])])[0], _at_length(last, -past[1])
-        if any(abs(side.nearest(s['c'], r)[0] - r) > OVERLAP*r for side in sides for s in (x, y)): return None
+        if any(abs(side.nearest(s['c'], r)[0] - r) > self.overlap*r for side in sides for s in (x, y)): return None
         flat = lambda c: c - at - (c - at) @ n*n
         a, b = flat(x['c']), flat(y['c'])
         if min(np.linalg.norm(a), np.linalg.norm(b)) < FINE*r: return None
@@ -855,7 +870,7 @@ class _Job:
         slices.append(y)
         # all of it can be seen from the corner
         bulge = max(x['bulge'], y['bulge'])
-        tip = at + ((1 if sign > 0 else 5)*OVERLAP*r + bulge)*sum(_unit(s[z]-s['c']) for s in slices for z in 'ab')/len(slices)
+        tip = at + ((1 if sign > 0 else 5)*self.overlap*r + bulge)*sum(_unit(s[z]-s['c']) for s in slices for z in 'ab')/len(slices)
         # into the middle of the walls, since they may be as thin as a knife there
         mean = _unit(sum(_unit(s['a']-s['c']) for s in slices))
         return past, [dict(s, p=at, tip=tip, bulge=bulge, into_a=mean) for s in slices]
@@ -887,10 +902,10 @@ class _Job:
         """A block that covers all between the corner and the ball, in pieces that go from slice to slice"""
         r, rows = self.r, []
         for s in slices:
-            past, da, db = OVERLAP*r + s['bulge'], _unit(s['a']-s['c']), _unit(s['b']-s['c'])
+            past, da, db = self.overlap*r + s['bulge'], _unit(s['a']-s['c']), _unit(s['b']-s['c'])
             meet = s['c'] + r*(da+db)/max(1 + da @ db, ROUND)    # the arc is between this and the line from a to b
             rows.append(np.array([s['tip'], meet, s['a'], s['b'], s['a'] + past*s['into_a'], s['b'] + past*db]))
-        first, last = (x + OVERLAP*r*row[0]['tan'] for x, (_, row, _) in zip((rows[0], rows[-1]), two))
+        first, last = (x + self.overlap*r*row[0]['tan'] for x, (_, row, _) in zip((rows[0], rows[-1]), two))
         rows = [first, *rows, last]
         return Manifold.batch_boolean([Manifold.hull_points(np.vstack(x)) for x in zip(rows, rows[1:])], OpType.Add)
 
@@ -928,7 +943,7 @@ class _Job:
         # The tool is all between the balls and a point just outside the corner: what of them can be seen from there, and
         # flat sides from its outline. The corner has to be right between that point and the balls, however much it leans
         way = _unit(np.mean(points, 0) - at)
-        tip = at - OVERLAP*r*way/max(-(n @ way).max(), OVERLAP)
+        tip = at - self.overlap*r*way/max(-(n @ way).max(), self.overlap)
         # The sides begin just under the faces. There they first go straight out, or they would leave a film on the faces
         over = lambda x: x + 4*FINE*r*(((x-at) @ n.T > -4*FINE*r) @ n)
         points = np.array(points)
@@ -1410,7 +1425,7 @@ class _Job:
             if not at[0] < x < at[-1]: continue
             j = int(np.searchsorted(at, x))
             d = tips[j] - tips[j-1]
-            if np.linalg.norm(edge[i] - tips[j-1] - d*_along(tips[j-1], d, edge[i])) > OVERLAP*r/2:
+            if np.linalg.norm(edge[i] - tips[j-1] - d*_along(tips[j-1], d, edge[i])) > self.overlap*r/2:
                 more.append((j, (x-at[j-1])/max(at[j]-at[j-1], 1e-300), x))
 
         # Between two turns the ball sweeps a cylinder along each of the two facets. A slice is where two of these
@@ -1495,8 +1510,8 @@ class _Job:
             if 'out' in s: meet = s['a'] + (s['b']-s['a']) @ db/max(1 - (da @ db)**2, ROUND**2)*(db - da*(da @ db))
             tips = [s['p']] + ([meet] if open_ > ROUND else [])
             tip = max(tips, key=lambda x: (x-c) @ (da+db))
-            past = OVERLAP*r + s['bulge']
-            tip = s['tip'] if 'tip' in s else tip + ((1 if sign > 0 else 5)*OVERLAP*r + s['bulge']/max(open_, ROUND))*(da+db)
+            past = self.overlap*r + s['bulge']
+            tip = s['tip'] if 'tip' in s else tip + ((1 if sign > 0 else 5)*self.overlap*r + s['bulge']/max(open_, ROUND))*(da+db)
             into = [da, db]
             for i, z in enumerate(('into_a', 'into_b')):
                 if s.get(z) is None: continue

@@ -269,15 +269,67 @@ def stitch(part, net, job, paths):
     return _solid(manifold, table)
 
 
-def strip_mesh(V, rows, path, job):
-    """Connect successive arcs. Where the strip folds, retriangulate locally."""
+def unfold(V, rows, path, job):
+    """Collapse longitudinal edges where the inside of a turn doubles back.
+
+    A shared point can belong to many stations. Check orientation against
+    each span's own ball centers, never the last center to visit a vertex.
+    Keep the two contact curves fixed throughout.
+    """
+    centers = np.array([s['c'] for s in path])
+    travel = np.roll(centers, -1, axis=0) - centers
+    square = np.maximum((travel*travel).sum(1), 1e-300)
+    mid = centers + travel/2
+    original = V[rows]
+    for _ in range(rows.shape[1]+1):
+        points = V[rows]
+        a, b = points[:, :-1], points[:, 1:]
+        c, d = np.roll(a, -1, axis=0), np.roll(b, -1, axis=0)
+        inward = mid[:, None] - (a+b+c+d)/4
+
+        def folded(n):
+            return (n*inward).sum(2) < .35*job.r*np.linalg.norm(n, axis=2)
+
+        mask = np.zeros(rows.shape, bool)
+        mask[:, :-1] |= folded(np.cross(c-a, d-a))
+        mask[:, 1:] |= folded(np.cross(d-a, b-a))
+        if not mask.any(): return triangles(rows)
+        mask[:, [0, -1]] = False
+        following = np.roll(rows, -1, axis=0)
+        mask &= rows != following
+        check(mask.any())
+        group = _groups(len(V), rows[mask], following[mask])
+        rows[:] = group[rows]
+        for u in np.unique(rows[mask]):
+            same = rows == u
+            p = original[same].mean(0)
+            # Smooth toward the two surviving neighbors, then project
+            # back onto the radius around the nearest center segment.
+            adjacent = np.roll(same, 1, axis=0) | np.roll(same, -1, axis=0)
+            neighbors = points[adjacent & ~same]
+            check(len(neighbors) == 2)
+            p = .75*p + .25*neighbors.mean(0)
+            t = np.clip(((p-centers)*travel).sum(1)/square, 0, 1)
+            feet = centers + travel*t[:, None]
+            f = feet[np.linalg.norm(p-feet, axis=1).argmin()]
+            check(np.linalg.norm(p-f) > ROUND*job.r)
+            V[u] = f + job.r*_unit(p-f)
+    raise _Stop
+
+
+def triangles(rows):
     strip = []
     for i, row in enumerate(rows):
         last = rows[i-1]
         for a, b, c, d in zip(last, last[1:], row, row[1:]):
             if a != c: strip.append((a, c, d))
             if b != d: strip.append((a, d, b))
-    strip = np.array(strip)
+    return np.array(strip)
+
+
+def strip_mesh(V, rows, path, job):
+    """Connect successive arcs. Where the strip folds, retriangulate locally."""
+    strip = triangles(rows)
     # Each normal should face its rolling centre
     center = np.zeros_like(V)
     center[rows] = np.array([s['c'] for s in path])[:, None]
@@ -296,7 +348,7 @@ def strip_mesh(V, rows, path, job):
             return mend(strip, bad, V/job.r, (center-V)/job.r)
         except _Stop:
             continue
-    raise _Stop
+    return unfold(V, rows, path, job)
 
 
 def mend(strip, bad, points, normals):
