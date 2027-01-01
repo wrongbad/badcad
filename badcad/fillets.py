@@ -409,6 +409,13 @@ class Roll:
         d, _ = self.here[side].nearest(q)
         return frozenset(self.here[side].facet[d < ON*self.r].tolist())
 
+    def flat(self, i, s):
+        """Whether the ball lies on the plane of its one facet there, and not on the border of it"""
+        (f,), q = (s.fb, s.b) if i else (s.fa, s.a)
+        side = self.here[i]
+        at = np.flatnonzero(side.facet == f)
+        return not len(at) or abs((s.c - q) @ side.n[at[0]]) > self.r*(1 - 1e-9)
+
     def station(self, c, a, b, t=None):
         fa, fb = self.facets(0, a), self.facets(1, b)
         if t is not None:
@@ -452,7 +459,8 @@ class Roll:
                         return out[i:-1], 'closed'
                 seen[s.fa, s.fb].append(len(out)-1)
             s = s.turn or s
-            single = len(s.fa) == len(s.fb) == 1
+            # also on the one facet at the border of a side the ball may pivot
+            single = len(s.fa) == len(s.fb) == 1 and all(self.flat(i, s) for i in (0, 1))
             if single:    # two planes: the path is straight, up to the next event
                 def fine(x):
                     c = s.c + x*s.t
@@ -806,7 +814,7 @@ class Walk:
 
     # halfpipes
 
-    def halves(self, path, closed):
+    def halfpipe(self, path, closed):
         """
         The pipe along a run. A ball inside the part only needs room for its contacts on the two faces beside the edge. What
         is behind them does not matter: it may be thicker than a plate, or come through to a hole
@@ -824,7 +832,7 @@ class Walk:
         r, low, high = self.r, 0, self.r
         for _ in range(14):
             self.r = (low+high)/2
-            try: self.halves(path, closed)
+            try: self.halfpipe(path, closed)
             except (FilletError, Pinch): high = self.r
             else: low = self.r
         self.r = r
@@ -832,6 +840,7 @@ class Walk:
 
     def pipe(self, path, closed, whole):
         from . import flats
+        from .joins import turned_back
         net, r = self.net, self.r
         (left, right), others, beyond = sides_of(net, self.graph, path, closed, whole)
         self.beside[path[0]] = left, right
@@ -839,9 +848,7 @@ class Walk:
         if self.flat:
             sizes = [self.sizes[path], self.sizes[net.twin[path]]]
             sides = Side(net, left), Side(net, right)
-            one, two = flats.halves(self, path, closed, sides, sizes)
-            if closed: return sign, self.onto(one, sides), None, beyond
-            return sign, self.onto(one, sides[::-1]), self.onto(two, sides), beyond
+            return sign, self.onto(flats.whole(self, path, closed, sides, sizes), sides), beyond
         sides = Side(net, left), Side(net, right)
         roll = Roll(r, sign, sides, Side(net, others) if others else None, self.turn*r)
         order = sorted(path, key=lambda h: -np.linalg.norm(net.P[net.end[h]] - net.P[net.start[h]]))
@@ -858,7 +865,7 @@ class Walk:
             out, why = roll.go(s, lambda c: -1, s)
             if why == 'pinch': raise Pinch(self.vertex(path, out[-1].a))
             if why != 'closed': raise FilletError(f'the ball does not come round the edge at {_at(p)}')
-            return sign, self.onto(out, sides), None, beyond
+            return sign, [x for x in self.onto(out, sides) if not getattr(x, 'skip', False)], beyond
         ends = []
         for end, first in (0, s.back()), (1, s):
             h = path[-1] if end else int(net.twin[path[0]])
@@ -881,7 +888,7 @@ class Walk:
                 out.append(last)
             if not end: roll.sides = roll.sides[::-1]; roll.at = None
             ends.append(self.onto([x for x in out if not getattr(x, 'skip', False)], sides if end else sides[::-1]))
-        return sign, *ends, beyond
+        return sign, [turned_back(x) for x in ends[0][:0:-1]] + ends[1], beyond
 
     def vertex(self, path, p):
         """The corner along the edges that is next to a point"""
@@ -1260,6 +1267,12 @@ class Walk:
         if f not in self.parts: self.parts[f] = Side(self.net, np.flatnonzero(self.net.facet == f))
         return self.parts[f].nearest(self.verts[a])[0].min() < 2*SAME*self.r
 
+    def lies(self, points, facets):
+        """Whether a line can be a rim: on its facets, or with a way over others"""
+        ids = [self.point(p) for p in points]
+        try: return all(a == b or any(self.has(f, a) and self.has(f, b) for f in on) or self.over(a, b) for a, b, on in zip(ids, ids[1:], facets))
+        except FilletError: return False
+
     def over(self, a, b):
         """The way over the facets between two places next to each other on a rim, where the pipe passes over some of them"""
         p, q = self.verts[a], self.verts[b]
@@ -1293,35 +1306,26 @@ class Walk:
         raise e
 
     def build(self):
+        from .joins import Pipe, join
         net, graph = self.net, self.graph
         pipes, at = [], {}
         for n, (path, closed) in enumerate(graph.runs):
-            sign, one, two, beyond = self.halves(path, closed)
-            pipes.append([sign, one, two])
+            sign, stations, beyond = self.halfpipe(path, closed)
+            pipes.append(Pipe(sign, stations))
             if closed: continue
             at[path[0]] = n, 1, beyond.get(0)
             at[int(net.twin[path[-1]])] = n, 2, beyond.get(1)
         from . import flats
-        from .joins import join
-        for v in sorted(graph.nodes - graph.pinched):
-            join(self, v, [(h, tris, *at[h]) for h, tris in graph.around(v)], pipes)
-        for n, (sign, one, two) in enumerate(pipes):
-            closed = two is None
-            whole = [x for x in one if not getattr(x, 'skip', False)] if closed else [self.turned_back(x) for x in one[:0:-1]] + two
+        join(self, [(v, [(h, tris, *at[h]) for h, tris in graph.around(v)]) for v in sorted(graph.nodes - graph.pinched)], pipes)
+        for n, pipe in enumerate(pipes):
+            whole, closed = pipe.stations, n < len(graph.runs) and graph.runs[n][1]
+            if not whole: continue
             if self.flat: flats.slim(whole, self.r)
             rows, rims = self.rows(whole, closed)
             self.strip(rows)
             self.rim(rims[0], n, True)
             self.rim(rims[1], n, False)
         return self.sew()
-
-    def turned_back(self, s):
-        """The same station for a ball that comes the other way"""
-        if s.turn is None: return s.back()
-        out = s.turn.back()
-        out.turn = s.back()
-        out.turn.side = s.turn.side
-        return out
 
     def named(self, run):
         if run >= len(self.graph.runs): return 'a corner'

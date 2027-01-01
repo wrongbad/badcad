@@ -137,12 +137,17 @@ class Flats(Trace):
         h = np.array(path)
         self.facets = net.facet[h//3], net.facet[net.twin[h]//3]
         self.cache, self.full, self.leaps, self.found, self.into, self.over, self.met = {}, {}, {}, {}, {}, {}, {}
+        self.around, self.frames, self.largest = {}, {}, max(float(np.max(s)) for s in sizes)
 
     def leg(self, u):
         return int(u) if self.closed else min(int(u), len(self.legs)-1)
 
     def frame(self, u):
         """The plane across the edge at some place, and the edge before and after it"""
+        if u not in self.frames: self.frames[u] = self.framed(u)
+        return self.frames[u]
+
+    def framed(self, u):
         k = self.leg(u)
         x = u - k
         i, j = self.legs[k % len(self.legs)]
@@ -282,36 +287,52 @@ class Flats(Trace):
     def covered(self, side, q, u):
         return self.room(side, q, u) < -1e-7
 
+    def others(self, k, far):
+        """The parts of the edge that come that near to a leg, with what `room` needs of them"""
+        k = k % len(self.legs)
+        known = self.around.get(k)
+        if known is None or known[0] < far:
+            far, mid = 1.5*far, (self.p + self.q)/2
+            near = np.zeros(len(mid), bool)
+            for i in self.legs[k]: near |= np.linalg.norm(mid - mid[i], axis=1) - (self.long + self.long[i])/2 < far
+            rows = np.flatnonzero(near)
+            pairs = [np.minimum(d, np.roll(d, -1)) for d in self.sizes]
+            z = [[x[rows].tolist() for x in (self.p, self.t, self.long, self.q)] + [self.sizes[s][rows].tolist(), pairs[s][rows].tolist(), self.facets[s][rows].tolist()] for s in (0, 1)]
+            known = self.around[k] = far, [list(zip(rows.tolist(), *x)) for x in z]
+        return known[1]
+
     def room(self, side, q, u):
         """
         How much farther a place on the rim is from all other parts of the edge, in terms of their own distances. Below 0 it
-        belongs to another part
+        belongs to another part. What is more than 1 counts as 1
         """
         p, _, i, j, x = self.frame(u)
-        raw = self.full.get((side, u), q)
-        d, tol = self.sizes[side], 1e-7*self.r
-        reach = max(np.linalg.norm((q-p) - (q-p) @ l*np.array(l))/h for l, h in self.lines(side, u))
-        w = q - self.p
-        along = (w*self.t).sum(1)
-        far = np.linalg.norm(w - along[:, None]*self.t, axis=1)
+        raw, d, tol, place = self.full.get((side, u), q), self.sizes[side], 1e-7*self.r, q
+        q, p = q.tolist(), p.tolist()
+        w = _less(q, p)
+        reach = 0
+        for l, h in self.lines(side, u): reach = max(reach, _far(w, _along(l, _dot(w, l)))/h)
         # a bend is between two facets, and only what is beside those that the flat comes over is in the way
-        bent = np.linalg.norm(raw-q) > tol
-        ok = np.isin(self.facets[side], self.over.get((side, u), self.facets[side][[i, j]])) if bent else np.ones(len(d), bool)
-        if bent and self.passed(side, q, np.flatnonzero(~ok & (along > -tol) & (along < self.long + tol) & (far < d - tol)), along): return -np.inf
-        hit = ok & (along > tol) & (along < self.long - tol)
-        if i != j and d[i] != d[j]: hit[[i, j]] = False
-        pair = np.minimum(d, np.roll(d, -1))
-        if not self.closed: ok[-1] = False
-        if i == j: hit[i] = False
-        else: ok[i] = False
-        ends = np.linalg.norm(q - self.q[ok], axis=1)/pair[ok]
-        room = ends.min(initial=np.inf) - reach
-        near = np.flatnonzero(hit)
-        for k in near[np.argsort(far[near]/d[near])].tolist():
-            z = far[k]/d[k] - reach
+        bent = _far(raw, q) > tol
+        over = bent and {int(f) for f in self.over.get((side, u), self.facets[side][[i, j]])}
+        room, hit, passed, along = 1., [], [], {}
+        last, uneven = -1 if self.closed else len(d)-1, i != j and d[i] != d[j]
+        for k, a, t, long, b, size, pair, f in self.others(self.leg(u), _far(q, p) + reach*self.largest)[side]:
+            v = _less(q, a)
+            y = _dot(v, t)
+            far = _far(v, _along(t, y))
+            if bent and f not in over:
+                if -tol < y < long + tol and far < size - tol:
+                    passed.append(k)
+                    along[k] = y
+                continue
+            if tol < y < long - tol and not (k == i == j or uneven and k in (i, j)): hit.append((far/size - reach, k, y))
+            if k != last and (k != i or i == j): room = min(room, _far(q, b)/pair - reach)
+        if passed and self.passed(side, place, passed, along): return -np.inf
+        for z, k, y in sorted(hit):
             if z >= room: break
             # what is only near through the air does not count
-            if z < -1e-7 and not self.out(side, self.place(k, along[k]), to=q): continue
+            if z < -1e-7 and not self.out(side, self.place(k, y), to=place): continue
             return z
         return room
 
@@ -322,7 +343,7 @@ class Flats(Trace):
 
     def passed(self, side, q, edges, along):
         """Whether the flat of one of these edges goes on over a place at a bend"""
-        for k in edges.tolist():
+        for k in edges:
             u = self.place(k, min(max(along[k], 0), (1-1e-12)*self.long[k]))
             if not self.out(side, u, to=q): continue
             z = self.at(side, u)
@@ -514,10 +535,11 @@ class Flats(Trace):
         end = min(r[-1][0] for r in rims)
         places = sorted({u for r in rims for u, *_ in r if u <= end})
         out = []
+        on = [[z[0] for z in r] for r in rims]
         def across(u):
             """The flat at some place. Several, where a rim has a corner"""
             p, t, *_ = self.frame(u)
-            here = [[(q, f) for v, q, f in r if v == u] or [self.between(r, u)] for r in rims]
+            here = [[z[1:] for z in r[bisect.bisect_left(x, u):bisect.bisect_right(x, u)]] or [self.between(r, u)] for r, x in zip(rims, on)]
             found = []
             for i in range(max(map(len, here))):
                 (a, fa), (b, fb) = (h[min(i, len(h)-1)] for h in here)
@@ -704,10 +726,10 @@ class Flats(Trace):
         Each edge has its strip from corner to corner, whatever its rims lose there. So the strips of two edges end in the
         same line
         """
-        out = []
+        out, places = [], [z[0] for z in rim]
         for k in range(len(self.legs)+1):
             x, y = max(lo, k), min(hi, k+1)
-            part = [z for z in rim if x <= z[0] <= y and (z[0] < y or y == hi or k % 2 == 0) and (z[0] > x or x == lo or k % 2 == 0)]
+            part = [z for z in rim[bisect.bisect_left(places, x):bisect.bisect_right(places, y)] if x <= z[0] <= y and (z[0] < y or y == hi or k % 2 == 0) and (z[0] > x or x == lo or k % 2 == 0)]
             if not part: continue
             z = self.meet(side, k)[0] if k % 2 else None
             if k % 2 and self.mitred(k):        # the flats go on to each other, see `ridge`
@@ -740,25 +762,23 @@ class Flats(Trace):
         return a*(1-x) + b*x, f & g
 
 
-def halves(walk, path, closed, sides, sizes):
-    """Like the ball that rolls from the middle of the longest edge: back from there, and on"""
+def whole(walk, path, closed, sides, sizes):
+    """The stations along a run, from end to end. All round a loop they begin in the middle of its longest edge"""
     net = walk.net
-    i = max(range(len(path)), key=lambda i: np.linalg.norm(net.P[net.end[path[i]]] - net.P[net.start[path[i]]]))
     if closed:
+        i = max(range(len(path)), key=lambda i: np.linalg.norm(net.P[net.end[path[i]]] - net.P[net.start[path[i]]]))
         path = path[i:] + path[:i]
         f = Flats(walk, sides, path, closed, [np.roll(s, -i) for s in sizes])
-        out = f.stations(.5, len(f.legs) + .5)
-        return out[:-1], None
+        return f.stations(.5, len(f.legs) + .5)[:-1]
     f = Flats(walk, sides, path, closed, sizes)
-    two = f.stations(2*i + .5, len(f.legs))
-    back = Flats(walk, sides[::-1], [int(net.twin[h]) for h in path[::-1]], closed, [s[::-1] for s in sizes[::-1]])
-    one = back.stations(2*(len(path)-1-i) + .5, len(back.legs))
-    for s, v in (one, int(net.start[path[0]])), (two, int(net.end[path[-1]])):
+    out = f.stations(0, len(f.legs))
+    for i, v in (0, int(net.start[path[0]])), (-1, int(net.end[path[-1]])):
         if v not in walk.graph.pinched: continue
-        last, p = s[-1], net.P[v]
-        s.append(Station(p, p, p, last.fa, last.fb, last.t))
-        s[-1].row = np.array([p, p]), np.array([0, 1e-9])
-    return one, two
+        last, p = out[i], net.P[v]
+        s = Station(p, p, p, last.fa, last.fb, last.t)
+        s.row = np.array([p, p]), np.array([0, 1e-9])
+        out = out + [s] if i else [s] + out
+    return out
 
 
 def slim(stations, r):

@@ -5,6 +5,37 @@ from .names import FilletError
 from .fillets import Roll, Side, Station, _at, _unit, lay
 
 
+class Pipe:
+    """A halfpipe from end to end, as its stations. At a node it is seen as it comes there, and what the node cuts off is gone"""
+    def __init__(self, sign, stations):
+        self.sign, self.stations = sign, stations
+
+    def to(self, end):
+        """The stations on the way to its first end (1) or its last (2)"""
+        return self.stations if end == 2 else [turned_back(s) for s in self.stations[::-1]]
+
+    def put(self, end, stations):
+        self.stations = stations if end == 2 else [turned_back(s) for s in stations[::-1]]
+
+    def cut(self, first, last, r):
+        """Takes off this much at its first end and at its last, as counted in stations"""
+        full = len(self.stations)-1
+        place = full - last
+        if last: self.stations = cut(self.stations, place, r)
+        if not first: return
+        end = int(np.floor(place + 1e-9))
+        if first > end + 1e-9: first = end + (first-end)/(place-end) if place > end + 1e-9 else end     # both in one piece
+        self.put(1, cut(self.to(1), len(self.stations)-1 - first, r))
+
+def turned_back(s):
+    """The same station for a ball that comes the other way"""
+    if s.turn is None: return s.back()
+    out = s.turn.back()
+    out.turn = s.back()
+    if hasattr(s.turn, 'side'): out.turn.side = s.turn.side
+    return out
+
+
 def rim_of(stations, side):
     """One rim of a pipe from its end at the node backwards, as (point, place along the stations) and the facets between"""
     name, points, on = 'ab'[side], [], []
@@ -45,24 +76,24 @@ def cut(stations, place, r):
     z = Station(*(getattr(s, k)*(1-u) + getattr(n, k)*u for k in 'cab'), s.fa & n.fa, s.fb & n.fb, s.t)
     return stations[:i+1] + [z]
 
-def between(walk, around, pipes):
+def between(walk, around, pipes, nodes):
     """
     The ball may come to rest on three faces before it is at the others. Then it rolls on between the two that are not
     beside each other, and that is one more pipe
     """
     r, net = walk.r, walk.net
-    if walk.flat or len({pipes[a[2]][0] for a in around}) > 1: return around
+    if walk.flat or len({pipes[a[2]].sign for a in around}) > 1: return around
     def sides(x):
         left, right = walk.beside[walk.graph.runs[x[2]][0][0]] if x[2] < len(walk.graph.runs) else walk.beside[x[2]]
         return (left, right) if x[3] == 2 else (right, left)
     while len(around) > 3:
-        ends = [pipes[n][which][-1] for _, _, n, which, *_ in around]
+        ends = [pipes[n].to(which)[-1] for _, _, n, which, *_ in around]
         k = len(around)
         i = next((i for i in range(k) if np.linalg.norm(ends[i].c - ends[(i+1) % k].c) < 1e-5*r), None)
         if i is None: break
         around = around[i:] + around[:i]
         one, two, rest = around[0], around[1], around[2:]
-        x, y = pipes[one[2]][one[3]][-1], pipes[two[2]][two[3]][-1]
+        x, y = pipes[one[2]].to(one[3])[-1], pipes[two[2]].to(two[3])[-1]
         a, b = sides(one)[0], sides(two)[1]
         others = sorted(set().union(*(sides(z)[1] for z in rest[:-1])) - {*a, *b})
         t = np.cross(x.c - x.a, x.c - y.b)
@@ -70,7 +101,7 @@ def between(walk, around, pipes):
         t = _unit(t)
         if abs(t @ (x.c - x.b)) < 1e-9*r: break
         t = t*np.sign(t @ (x.c - x.b))
-        roll = Roll(r, pipes[one[2]][0], (Side(net, a), Side(net, b)), Side(net, others) if others else None, walk.turn*r)
+        roll = Roll(r, pipes[one[2]].sign, (Side(net, a), Side(net, b)), Side(net, others) if others else None, walk.turn*r)
         try:
             roll.local(x.c)
             out, why = roll.go(roll.station(x.c, x.a, y.b, t), lambda c: np.linalg.norm(c - x.c) - 1e3*r)
@@ -79,100 +110,210 @@ def between(walk, around, pipes):
         n = len(pipes)
         walk.beside[n] = a, b
         out = walk.onto([z for z in out if not getattr(z, 'skip', False)], roll.sides)
-        pipes.append([pipes[one[2]][0], [out[0].back()], out])
-        join(walk, None, [one, two, (None, (), n, 1)], pipes)
+        pipes.append(Pipe(pipes[one[2]].sign, out))
+        nodes.append(Node(walk, None, [one, two, (None, (), n, 1)], pipes))
         around = [(None, (), n, 2)] + rest
     return around
 
-def join(walk, v, around, pipes):
+class Node:
+    """Where pipes come together, in order round it, and where the rims of each and the next meet"""
+    def __init__(self, walk, v, around, pipes):
+        self.at, self.around = None if v is None else walk.net.P[v], around
+        # before any of them is cut
+        self.whole = [pipes[a[2]].to(a[3]) for a in around]
+        # each pipe comes to the node, so what is on the left as one leaves is on its right
+        self.meet = [crossing(rim_of(x, 1), rim_of(y, 0), walk.r) for x, y in zip(self.whole, self.whole[1:] + self.whole[:1])]
+
+def join(walk, nodes, pipes):
+    """
+    Cuts the pipes back to where their rims meet, and puts patches between them. What is left of a pipe between the cuts at
+    its two ends may be nothing. Then it has no strip, and its two nodes have one patch
+    """
+    found = []
+    for v, around in nodes:
+        if len(around) == 1: open_end(walk, v, around[0], pipes)
+    for v, around in nodes:
+        if len(around) > 1: found.append(Node(walk, v, between(walk, around, pipes, found), pipes))
+    full = {n: len(p.stations)-1 for n, p in enumerate(pipes)}
+    where = {node.around[i][2:4]: (node, i) for node in found for i in range(len(node.around))}
+    # how far back from its end each pipe is cut
+    back = dict.fromkeys(where, 0.)
+    for (n, end), (node, i) in where.items():
+        for x, z in (0, node.meet[i]), (1, node.meet[i-1]):
+            if z: back[n, end] = max(back[n, end], full[n] - z[x])
+    gone = set()
+    while True:
+        more = {n for n in full if back.get((n, 1), 0) + back.get((n, 2), 0) > full[n] + 1e-7} - gone
+        if not more and not gone: break
+        gone |= more
+        if any((n, e) not in where for n in gone for e in (1, 2)):
+            raise FilletError(f'the {walk.kind} of {walk.r:g} needs more room along {walk.named(next(n for n in gone if (n, 1) not in where or (n, 2) not in where))}')
+        seams = {x: Seam(walk, where, x, gone, full) for x in where if x[0] not in gone}
+        changed = False
+        for seam in seams.values():
+            for x, z in (seam.first, seam.start), (seam.last, seam.stop):
+                if z is not None and full[x[0]] - z > back[x] + 1e-9:
+                    back[x] = full[x[0]] - z
+                    changed = True
+        if not changed and not more: break
+    if not gone: seams = {x: Seam(walk, where, x, gone, full) for x in where}
+    for n, pipe in enumerate(pipes):
+        if n in gone:
+            if not any(x[0] not in gone and n in seams[x].via for x in seams): raise FilletError(f'there is no room along {walk.named(n)}')
+            pipe.stations = []
+            continue
+        pipe.cut(back.get((n, 1), 0.), back.get((n, 2), 0.), walk.r)
+    for x in list(seams):
+        if x not in seams: continue
+        loop = [seams.pop(x)]
+        while loop[-1].last != x: loop.append(seams.pop(loop[-1].last))
+        fill(walk, loop, pipes, back, full)
+
+
+class Seam:
+    """
+    From the right rim of a pipe that comes to a node to the left rim of the next. Where the next is gone, it goes on along
+    the rim of that one to its other node
+    """
+    def __init__(self, walk, where, first, gone, full):
+        r, self.first, self.parts = walk.r, first, []       # (points and facets of a rim, from where, to where) or a curve
+        node, i = where[first]
+        rim, start, point, self.start, self.corner = rim_of(node.whole[i], 1), None, None, None, node.whole[i][-1].c
+        self.via, begin = [], (node, i)
+        while True:
+            j, z = (i+1) % len(node.around), node.meet[i]
+            last = node.around[j][2:4]
+            one = z[0] if z else None
+            if start is None: self.start = one
+            elif (full[self.via[-1]] if one is None else one) < start - 1e-7:
+                # the rims of its neighbours cross before they come to it
+                n, m = begin
+                z = crossing(rim_of(n.whole[m], 1), rim_of(node.whole[j], 0), r) if len(self.via) == 1 and last[0] not in gone else None
+                if not z: raise FilletError(f'the {walk.kind} of {r:g} needs more room along {walk.named(self.via[-1])}. Take a smaller one')
+                self.parts, self.start = [], z[0]
+                self.parts.append((rim_of(n.whole[m], 1), None, z[0], None, z[2]))
+                self.parts.append((rim_of(node.whole[j], 0), None, z[1], None, z[2]))
+                self.last, self.stop = last, z[1]
+                return
+            self.parts.append((rim, start, one, point, z and z[2]))
+            point = z and z[2]
+            if not z: self.parts.append((node, i, j))
+            self.last, self.stop = last, z and z[1]
+            if last[0] not in gone:
+                self.parts.append((rim_of(node.whole[j], 0), None, self.stop, None, z and z[2]))
+                return
+            n = last[0]
+            self.via.append(n)
+            if len(self.via) > len(full): raise FilletError(f'there is no room along {walk.named(n)}')
+            start = full[n] - z[1] if z else 0.
+            node, i = where[n, 3 - last[1]]
+            rim = rim_of(node.whole[i], 1)
+
+    def line(self, walk, a, b):
+        """The points from one end to the other, and the facets between them"""
+        (s, lo), (n, hi) = a, b
+        line, ons, fine = [], [], []
+        def add(points, facets, smooth):
+            nonlocal line
+            if not line: line = [points[0]]
+            for q, f in zip(points[1:], facets):
+                if np.linalg.norm(q - line[-1]) < 1e-5*walk.r: continue
+                line.append(q); ons.append(f); fine.append(smooth)
+            # an end that was left out because it is the same place
+            if np.linalg.norm(points[-1] - line[-1]) > 0 and len(line) > 1: line[-1] = points[-1]
+        for k, part in enumerate(self.parts):
+            if len(part) == 3:
+                node, i, j = part
+                x = s if k == 1 else node.whole[i][-1]
+                y = n if k == len(self.parts)-2 else node.whole[j][-1]
+                try: way = curve(walk, x, y, node.around[i][1], node.at)
+                except FilletError: way = None
+                if way and not walk.lies(*way): way = None
+                if way: add(*way, False); continue
+                # cut back that far the two are not beside each other, so first along their rims up to the node
+                e, g = node.whole[i][-1], node.whole[j][-1]
+                one, two = rim_of(node.whole[i], 1), rim_of(node.whole[j], 0)
+                if k == 1: add(*piece(one, lo, one[0][0][1], s.b, e.b), True)
+                add(*curve(walk, e, g, node.around[i][1], node.at), False)
+                if k == len(self.parts)-2:
+                    points, facets = piece(two, hi, two[0][0][1], n.a, g.a)
+                    add(points[::-1], facets[::-1], True)
+                continue
+            rim, start, stop, p, q = part
+            if k == 0:
+                if stop is None: line = [s.b]; continue
+                add(*piece(rim, lo, stop, s.b, q), True)
+            elif k == len(self.parts)-1:
+                if stop is None: continue
+                points, facets = piece(rim, hi, stop, n.a, q)
+                add(points[::-1], facets[::-1], True)
+            else:
+                end = rim[0][0]
+                add(*piece(rim, start, end[1] if stop is None else stop, rim[0][-1][0] if p is None else p, end[0] if q is None else q), True)
+        if not all(ons): raise FilletError(f'the sides between two pipes at {_at(s.c)} do not hold together')
+        return line, ons, fine
+
+def piece(rim, lo, hi, p, q):
+    """A rim from one place to another, as points and the facets between them. It is given from its end backwards"""
+    points, facets = rim[0][::-1], rim[1][::-1]
+    if hi - lo < 1e-9 or not facets: return [p], []
+    i = max((k for k in range(len(facets)) if points[k][1] <= lo + 1e-9), default=0)
+    j = min((k for k in range(len(facets)) if points[k+1][1] >= hi - 1e-9), default=len(facets)-1)
+    return [p, *(x for x, _ in points[i+1:j+1]), q], facets[i:j+1]
+
+def curve(walk, s, n, tris, v):
+    """Where two rims do not meet, a curve goes over from one to the other"""
+    d = np.linalg.norm(n.a - s.b)
+    if d < 1e-5*walk.r: return [s.b], []
+    def way(t, on):
+        # along the face that it is on there, which may be another one than beside the edge
+        m = walk.net.normal[min(on)]
+        t = t - (t @ m)*m
+        return t/max(np.linalg.norm(t), 1e-300)
+    t, u = way(s.t, s.fb), way(n.t, n.fa)
+    angle = np.arccos(np.clip(t @ -u, -1, 1))
+    h = d*min(1, 2/3/(1 + np.cos(angle/2)))
+    a, b, c, e = s.b, s.b + h*t, n.a + h*u, n.a
+    bow = lambda x: (1-x)**3*a + 3*x*(1-x)**2*b + 3*x*x*(1-x)*c + x**3*e
+    ts = np.linspace(0, 1, max(2, int(np.ceil(angle/walk.turn))) + 1).tolist()
+    points = np.array([bow(x) for x in ts])
+    line = lambda t: np.array([np.interp(t, ts, points[:, x]) for x in range(3)])
+    on = s.fb & n.fa
+    if on: return [line(t) for t in ts], [on]*(len(ts)-1)
+    return over(walk, tris, v, line, ts, s.fb, n.fa)
+
+def fill(walk, loop, pipes, back, full):
+    """The patch inside some seams and the pipes between them"""
     r, net = walk.r, walk.net
-    if len(around) == 1: return open_end(walk, v, around[0], pipes)
-    around = between(walk, around, pipes)
-    k = len(around)
-    get = lambda i: pipes[around[i][2]][around[i][3]]
-    get_all = [get(i) for i in range(k)]     # before they are cut
-    signs = [pipes[a[2]][0] for a in around]
-    ends = [get(i)[-1] for i in range(k)]
-    # Each pipe comes to the node, so what is on the left as one leaves is on its right
-    meet, back = [], [0.]*k
-    far = lambda i, place: len(get(i))-1 - place
-    for i in range(k):
-        j = (i+1) % k
-        x = crossing(rim_of(get(i), 1), rim_of(get(j), 0), r)
-        meet.append(x)
-        if x:
-            back[i], back[j] = max(back[i], far(i, x[0])), max(back[j], far(j, x[1]))
-    ball = not walk.flat and len(set(signs)) == 1 and all(np.linalg.norm(e.c - ends[0].c) < 1e-5*r for e in ends) and all(meet)
+    def end(x):
+        pipe = pipes[x[0]]
+        return (pipe.stations[-1] if x[1] == 2 else turned_back(pipe.stations[0])), full[x[0]] - back[x]
     boundary, normals = [], []
     def put(points, ns):
         for p, n in zip(points, ns):
             if boundary and np.linalg.norm(boundary[-1]-p) < 1e-5*r: continue
             boundary.append(p)
             normals.append(n)
-    rims = []
-    for i in range(k):
-        stations = get(i)
-        place = len(stations)-1 - back[i]
-        kept = cut(stations, place, r)
-        pipes[around[i][2]][around[i][3]] = kept
-        s = kept[-1]
+    ends = [end(seam.first) for seam in loop]
+    signs = [pipes[seam.first[0]].sign for seam in loop]
+    for seam, sign, (s, place) in zip(loop, signs, ends):
         q, _, _ = walk.arc(s)      # from a to b as it comes, so counterclockwise round the node
-        put(q, signs[i]*(s.c - q)/r)
-        # the rest of its right rim up to where it meets the next, or a curve over to it
-        j = (i+1) % k
-        rims.append((i, j, stations, s))
-    # second pass: the lines between the arcs, now that all pipes are cut
-    lines = []
-    for i, j, stations, s in rims:
-        n = pipes[around[j][2]][around[j][3]][-1]
-        if meet[i]:
-            # along the one rim to where they meet, and back along the other
-            line, ons = [s.b], []
-            for (points, facets), back_ in (rim_of(stations, 1), False), (rim_of(get_all[j], 0), True):
-                if not facets: continue
-                start, stop = meet[i][1 if back_ else 0], len(get_all[j] if back_ else stations)-1 - back[j if back_ else i]
-                part = [(meet[i][2], None)] + [(q, facets[x]) for x, (q, at) in enumerate(points[1:]) if stop + 1e-9 < at < start - 1e-9]
-                end = n.a if back_ else s.b
-                x = next((x for x, (_, at) in enumerate(points[1:]) if at <= stop + 1e-9), len(facets)-1)
-                part.append((end, facets[x]))
-                part = [(q, f) for z, (q, f) in enumerate(part) if not z or np.linalg.norm(q - part[z-1][0]) > 1e-5*r]
-                if back_: line += [q for q, _ in part[1:]]; ons += [f for _, f in part[1:]]
-                else: line = [q for q, _ in part[::-1]]; ons = [f for _, f in part[:0:-1]]
-            if not all(ons): raise FilletError(f'the sides between two pipes at {_at(ends[0].c)} do not hold together')
-            if not ons: ons, line = [], [s.b]
-            lines.append((line, ons))
-            continue
-        # they do not meet, so a curve goes over from one to the other
-        d = np.linalg.norm(n.a - s.b)
-        if d < 1e-5*r:
-            lines.append(([s.b], []))
-            continue
-        angle = np.arccos(np.clip(s.t @ -n.t, -1, 1))
-        h = d*min(1, 2/3/(1 + np.cos(angle/2)))
-        a, b, c, e = s.b, s.b + h*s.t, n.a + h*n.t, n.a
-        curve = lambda t: (1-t)**3*a + 3*t*(1-t)**2*b + 3*t*t*(1-t)*c + t**3*e
-        ts = np.linspace(0, 1, max(2, int(np.ceil(angle/walk.turn))) + 1).tolist()
-        points = np.array([curve(t) for t in ts])
-        curve = lambda t: np.array([np.interp(t, ts, points[:, x]) for x in range(3)])
-        on = s.fb & n.fa
-        if on: lines.append(([curve(t) for t in ts], [on]*(len(ts)-1)))
-        else: lines.append(over(walk, around[i][1], net.P[v], curve, ts, s.fb, n.fa))
-    boundary, normals = [], []
-    for (i, j, stations, s), (line, ons) in zip(rims, lines):
-        q, _, _ = walk.arc(s)
-        put(q, signs[i]*(s.c - q)/r)
-        fine, facets = [line[0]], []
-        for a, b, on in zip(line, line[1:], ons):
-            m = max(1, int(np.ceil(np.linalg.norm(b-a)/(walk.turn*r)))) if meet[i] and not walk.flat else 1
-            fine += [a + (b-a)*x/m for x in range(1, m+1)]
+        put(q, sign*(s.c - q)/r)
+        line, ons, smooth = seam.line(walk, (s, place), end(seam.last))
+        points, facets = [line[0]], []
+        for a, b, on, x in zip(line, line[1:], ons, smooth):
+            m = max(1, int(np.ceil(np.linalg.norm(b-a)/(walk.turn*r)))) if x and not walk.flat else 1
+            points += [a + (b-a)*x/m for x in range(1, m+1)]
             facets += [on]*m
         if facets:
-            put(fine, [net.normal[next(iter(f))] for f in facets[:1] + facets])
-            walk.rim(list(zip(fine, facets[:1] + facets)), around[i][2], False)
-    while np.linalg.norm(boundary[-1]-boundary[0]) < 1e-5*r: boundary.pop(); normals.pop()
+            put(points, [net.normal[next(iter(f))] for f in facets[:1] + facets])
+            walk.rim(list(zip(points, facets[:1] + facets)), seam.first[0], False)
+    while len(boundary) > 1 and np.linalg.norm(boundary[-1]-boundary[0]) < 1e-5*r: boundary.pop(); normals.pop()
+    if len(boundary) < 3: return
     boundary, normals = np.array(boundary), np.array(normals)
+    ball = not walk.flat and len(set(signs)) == 1 and not any(x.via for x in loop) and all(x.start is not None for x in loop) and all(np.linalg.norm(x.corner - loop[0].corner) < 1e-5*r for x in loop)
     if walk.flat: points, tris = flat(boundary, r)
-    elif ball: points, tris = sphere(boundary, ends[0].c, r)
+    elif ball: points, tris = sphere(boundary, loop[0].corner, r)
     else: points, tris = patch(boundary, normals, r)
     ids = [walk.point(p) for p in points]
     for t in tris: walk.tri(*(ids[x] for x in t))
@@ -355,7 +496,7 @@ def open_end(walk, v, entry, pipes):
     """The pipe goes on until it runs out through the faces beyond its edge, or is closed off in line with them"""
     h, tris, n, which, beyond = entry
     net, r = walk.net, walk.r
-    sign, stations = pipes[n][0], pipes[n][which]
+    sign, stations = pipes[n].sign, pipes[n].to(which)
     s, at = stations[-1], net.P[v]
     beyond, region = beyond or ((), ())
     facets = list(dict.fromkeys(int(net.facet[t]) for t in beyond))
@@ -381,7 +522,7 @@ def open_end(walk, v, entry, pipes):
         stations = stations[:-1]
     last = Station(s.c, end[0], end[-1], s.fa, s.fb, s.t)
     last.row = end, np.array(places)
-    pipes[n][which] = stations + [last] if by.max() > 1e-5*r or stations[-1].turn else stations[:-1] + [last]
+    pipes[n].put(which, stations + [last] if by.max() > 1e-5*r or stations[-1].turn else stations[:-1] + [last])
     if outside == (sign < 0):
         # the face that ends the edge goes on beside the pipe
         line = [(p, q, x & y) for p, q, x, y in zip(end, end[1:], faces, faces[1:])]
