@@ -1,0 +1,10 @@
+{
+  "name": "badcad",
+  "version": "0.1.0",
+  "description": "Design, check and export 3D parts in Python, for 3D printing or STEP",
+  "author": { "name": "wrongbad", "url": "https://github.com/wrongbad" },
+  "homepage": "https://github.com/wrongbad/badcad",
+  "repository": "https://github.com/wrongbad/badcad",
+  "license": "MIT",
+  "keywords": ["cad", "3d-printing", "3d-modeling", "parametric", "stl", "3mf", "step", "python"]
+}

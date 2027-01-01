@@ -1,0 +1,12 @@
+{
+  "name": "badcad",
+  "description": "Design real parts in Python with badcad",
+  "owner": { "name": "wrongbad" },
+  "plugins": [
+    {
+      "name": "badcad",
+      "source": "./plugin",
+      "description": "Design, check and export 3D parts in Python, for 3D printing or STEP"
+    }
+  ]
+}

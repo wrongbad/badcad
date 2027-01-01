@@ -1,6 +1,7 @@
 import inspect
 import re
 import runpy
+from pathlib import Path
 
 import pytest
 
@@ -64,3 +65,13 @@ def examples():
 @pytest.mark.parametrize('name, code', list(examples()))
 def test_example(name, code):
     exec(compile('from badcad import *\n' + code, name, 'exec'), {})
+
+
+def test_skill(tmp_path, monkeypatch):
+    """The agent skill's snippets run from top to bottom, asserts included."""
+    page = (Path(__file__).parents[1] / 'plugin/skills/badcad/SKILL.md').read_text(encoding='utf-8')
+    monkeypatch.chdir(tmp_path)
+    blocks = re.findall(r'^```py\n(.*?)^```$', page, re.M | re.S)
+    assert blocks
+    exec(compile('\n'.join(blocks), 'SKILL.md', 'exec'), {})
+    assert {p.name for p in tmp_path.iterdir()} == {'above.png', 'under.png', 'cut.png', 'box.stl', 'box.3mf'}

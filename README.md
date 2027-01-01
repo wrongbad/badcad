@@ -51,6 +51,31 @@ pip install "badcad[opencascade]"
 
 in jupyter, a solid on the last line of a cell is a 3d preview that you can turn
 
+# for coding agents
+
+describe a part, and the agent writes the script, measures it, looks at renders and exports the file. one
+[skill](https://github.com/wrongbad/badcad/blob/main/plugin/skills/badcad/SKILL.md) teaches it how, and installs badcad if it is missing
+
+**Claude Code**
+
+```
+/plugin marketplace add wrongbad/badcad
+/plugin install badcad@badcad
+```
+
+**Codex, Grok Build (formerly Cursor) and Antigravity** all read `~/.agents/skills`, so one command does for the three
+
+```bash
+mkdir -p ~/.agents/skills/badcad
+curl -fsSL https://raw.githubusercontent.com/wrongbad/badcad/main/plugin/skills/badcad/SKILL.md -o ~/.agents/skills/badcad/SKILL.md
+```
+
+**on Windows, or for other agents**, with Node.js: `npx skills add wrongbad/badcad`
+
+then start a new session, and ask for something:
+
+> design a wall hook for a 32 mm broom handle, with two countersunk holes for 4 mm screws. I'll print it in PETG
+
 # API reference
 
 ask the installed version of badcad. start with `--short` to see what's available:
