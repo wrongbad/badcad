@@ -55,7 +55,7 @@ def trace(job, sides, start):
         c, (a, _), (b, _) = found
         tangent = np.cross(c-a, c-b)
         check(np.linalg.norm(tangent) > ROUND*r*r)
-        support = tuple(s.support(q) for s, q in zip(sides, (a, b)))
+        support = [s.support(q) for s, q in zip(sides, (a, b))]
         check(all(support))
         return dict(c=c, a=a, b=b, tan=_unit(tangent), support=support)
 
@@ -107,25 +107,34 @@ def seam(net, job, runs):
     else: raise _Stop
     path = trace(job, sides, start)
     for side, key in enumerate('ab'):
-        for x in path:
-            sup=list(x['support'])
-            sup[side]=tuple(sides[side].faces[abs(sides[side].planes(x[key])) < 3*ROUND*job.r])
-            x['support']=tuple(sup)
-        # Work along each crease from where contact arrives to where it leaves.
-        i = next((i for i,x in enumerate(path) if len(x['support'][side])==1), None)
-        check(i is not None)
-        seq=path[i:]+path[:i]
-        for support, block in itertools.groupby(seq, lambda x:x['support'][side]):
-            if len(support)!=2: continue
-            block=list(block)
-            a,b=block[0][key],block[-1][key]
-            d=b-a
-            last=0.
-            for x in block:
-                t=np.clip((x[key]-a)@d/max(d@d,1e-300),last,1.)
-                x[key]=a+t*d
-                last=t
+        trim_rim(path, sides[side], side, key, job)
     return path
+
+
+def trim_rim(path, surface, side, key, job):
+    """Snap changes of support to the exact crease, then remove backtracking.
+
+    As the ball swivels on an edge its contact can come back over points
+    already visited. Use one vertex for a pivot instead of overlapping rims.
+    Leave large excursions to the general algorithm.
+    """
+    for x in path:
+        distances = surface.planes(x[key])
+        on = abs(distances) < 3*surface.eps
+        x['support'][side] = tuple(surface.faces[on])
+        x[key] -= np.linalg.lstsq(surface.n[on], distances[on], rcond=None)[0]
+    i = next((i for i, x in enumerate(path) if len(x['support'][side]) == 1), None)
+    check(i is not None)
+    for support, block in itertools.groupby(path[i:] + path[:i], lambda x: x['support'][side]):
+        if len(support) != 2: continue
+        block = list(block)
+        a = block[0][key]
+        d = block[-1][key] - a
+        t = 0.
+        for x in block:
+            t = np.clip((x[key]-a) @ d / max(d @ d, 1e-300), t, 1.)
+            x[key] = a + t*d
+            check(np.linalg.norm(x[key]-x['c']) <= job.r + 2*job.step**2/job.r)
 
 
 def stitch(part, net, job, path):
@@ -210,14 +219,92 @@ def stitch(part, net, job, path):
         check(np.all(np.cross(b-a, c-a) @ n >= -eps**2))
         tris.extend(tri)
         parent.extend([np.flatnonzero(net.facet == f)[0]]*len(t))
-    for i, row in enumerate(rows):
-        last = rows[i-1]
-        for a, b, c, d in zip(last, last[1:], row, row[1:]):
-            if a != c: tris.append((a, c, d))
-            if b != d: tris.append((a, d, b))
+    tris.extend(strip_mesh(V, rows, path, job))
     manifold, table = names.stitched(net.s, part.names, V, np.array(tris), parent, job.kind)
     check(not manifold.is_empty() and manifold.volume() > part.manifold.volume())
     return _solid(manifold, table)
+
+
+def strip_mesh(V, rows, path, job):
+    """Connect successive arcs. Where the strip folds, retriangulate locally."""
+    strip = []
+    for i, row in enumerate(rows):
+        last = rows[i-1]
+        for a, b, c, d in zip(last, last[1:], row, row[1:]):
+            if a != c: strip.append((a, c, d))
+            if b != d: strip.append((a, d, b))
+    strip = np.array(strip)
+    # Each normal should face its rolling centre
+    center = np.zeros_like(V)
+    center[rows] = np.array([s['c'] for s in path])[:,None]
+    normal = (center[strip]-V[strip]).mean(1)/job.r
+    a,b,c=V[strip].transpose(1,0,2)
+    n=np.cross(b-a,c-a)
+    bad = np.sum(n*normal,axis=1) < .35*np.linalg.norm(n,axis=1)
+    if not bad.any(): return strip
+    # Leave straight spans intact. If the boundary still doubles back,
+    # widen the patch before trying again.
+    short = np.linalg.norm(np.ptp(V[strip], axis=1), axis=1) < 5*job.step
+    for _ in range(2):
+        for _ in range(3):
+            bad |= np.isin(strip, np.unique(strip[bad])).any(axis=1) & short
+        try:
+            return mend(strip, bad, V/job.r, (center-V)/job.r)
+        except _Stop:
+            continue
+    raise _Stop
+
+
+def mend(strip, bad, points, normals):
+    """Each connected set of overturned triangles must have one simple boundary."""
+    groups = _groups(len(points), strip[bad].ravel(), np.roll(strip[bad], 1, axis=1).ravel())
+    tris = list(strip[~bad])
+    for group in np.unique(groups[strip[bad, 0]]):
+        mask = bad & (groups[strip[:, 0]] == group)
+        border = set()
+        for a, b, c in strip[mask]:
+            for u, v in ((a, b), (b, c), (c, a)):
+                if (v, u) in border: border.remove((v, u))
+                else: border.add((u, v))
+        loops = names._chain(sorted(border))
+        check(len(loops) == 1 and loops[0][1])
+        loop = np.array(loops[0][0])
+        tris.extend(patch(loop, points[loop], normals[loop]))
+    return tris
+
+
+def patch(loop, p, n):
+    """Triangulate a nonplanar loop by minimizing deviation from the ball normals.
+
+    For each subchain i..k, try every possible third vertex j opposite the
+    closing edge. Prefer short diagonals in ties. The cubic search is only
+    meant for small patches.
+    """
+    m = len(loop)
+    check(3 <= m < 300)
+    cost = np.zeros((m, m))
+    split = np.zeros((m, m), int)
+    for span in range(2, m):
+        i = np.arange(m-span)[:, None]
+        k = i + span
+        j = i + np.arange(1, span)
+        a, b, c = p[i], p[j], p[k]
+        cross = np.cross(b-a, c-a)
+        area = np.linalg.norm(cross, axis=2)
+        dot = np.sum(cross*(n[i]+n[j]+n[k]), axis=2)/np.maximum(3*area, 1e-30)
+        lengths = ((b-a)**2 + (c-b)**2 + (c-a)**2).sum(2)
+        score = cost[i, j] + cost[j, k] + area*(1-dot)**2 + lengths*1e-5
+        score[dot < .5] = np.inf
+        cost[i[:, 0], k[:, 0]] = score.min(1)
+        split[i[:, 0], k[:, 0]] = i[:, 0] + score.argmin(1) + 1
+    check(np.isfinite(cost[0, -1]))
+    todo = [(0, m-1)]
+    while todo:
+        i, k = todo.pop()
+        if i+1 >= k: continue
+        j = split[i, k]
+        yield loop[i], loop[j], loop[k]
+        todo.extend([(i, j), (j, k)])
 
 
 def roll(part, net, job, runs):
