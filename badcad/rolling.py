@@ -93,13 +93,34 @@ def trace(job, sides, start, step):
 def seam(net, job, runs, step):
     free = np.flatnonzero(~net.chosen)
     groups = _groups(len(net.T), free//3, net.twin[free]//3)
-    ids = np.unique(groups)
-    check(len(ids) == 2)
     chosen = np.flatnonzero(net.chosen)
     check(np.all(groups[chosen//3] != groups[net.twin[chosen]//3]))
     check(np.all(np.unique(net.start[chosen], return_counts=True)[1] == 2))
-    check(len(net.s.edge_paths(net.chosen & (net.start < net.end))) == 1)
-    sides = [Side(net, np.flatnonzero(groups == i), ROUND*job.r) for i in ids]
+    loops = net.s.edge_paths(net.chosen & (net.start < net.end))
+    check(bool(loops))
+    paths = []
+    for loop in loops:
+        check(loop.closed)
+        edges = net.s.on_path(loop)
+        ids = np.unique(groups[np.flatnonzero(edges)//3])
+        check(len(ids) == 2)
+        sides = [Side(net, np.flatnonzero(groups == i), ROUND*job.r) for i in ids]
+        candidates, loop_step = runs, step
+        if len(loops) > 1:
+            points = net.P[loop.vertices]
+            candidates = [run for run in runs if (
+                edges[run[0][0]] if run[0] else
+                np.min(np.linalg.norm(points - run[2][0]['p'], axis=1)) < ROUND*job.r
+            )]
+            # A short seam can complete a turn before the trace recognizes
+            # its return. Keep a radius-based floor for nearly collapsed loops.
+            perimeter = np.linalg.norm(points - np.roll(points, 1, axis=0), axis=1).sum()
+            loop_step = min(step, max(perimeter/96, job.r/64))
+        paths.append(trace_seam(job, sides, candidates, loop_step))
+    return paths
+
+
+def trace_seam(job, sides, runs, step):
     runs = sorted(runs, key=lambda run: np.linalg.norm(run[2][0]['p']-run[2][-1]['p']), reverse=True)
     for _, _, slices in runs:
         start = slices[len(slices)//2]
@@ -128,7 +149,19 @@ def trim_rim(path, surface, side, key):
         x['support'][side] = tuple(surface.faces[on])
         x[key] -= np.linalg.lstsq(surface.n[on], distances[on], rcond=None)[0]
     i = next((i for i, x in enumerate(path) if len(x['support'][side]) == 1), None)
-    check(i is not None)
+    if i is None:
+        # A short side can be consumed down to its tip. When the contact
+        # leaves that tip along a crease and comes back, it leaves no rim.
+        tips = [x for x in path if len(x['support'][side]) >= 3]
+        check(bool(tips))
+        tip = tips[0]
+        support = set(tip['support'][side])
+        check(all(np.linalg.norm(x[key] - tip[key]) < surface.eps for x in tips))
+        check(all(set(x['support'][side]) <= support for x in path))
+        for x in path:
+            x[key] = tip[key]
+            x['support'][side] = tip['support'][side]
+        return
     for support, block in itertools.groupby(path[i:] + path[:i], lambda x: x['support'][side]):
         if len(support) != 2: continue
         block = list(block)
@@ -140,7 +173,7 @@ def trim_rim(path, surface, side, key):
             x[key] = a + t*d
 
 
-def stitch(part, net, job, path):
+def stitch(part, net, job, paths):
     """Insert the rims in the old facets and join them with circular arcs."""
     eps = 8*ROUND*job.r
     verts = list(net.P)
@@ -149,25 +182,28 @@ def stitch(part, net, job, path):
         verts.append(p)
         return i
 
-    rows = np.array([[vertex(p) for p in s['arc']] for s in path])
+    strips = []
     rims, cuts = [], set()
-    for side, col in enumerate((0, -1)):
-        # Where the ball pivots about a vertex, many slices share one endpoint.
-        rail = rows[:, col]
-        for i, v in enumerate(rail):
-            d = np.linalg.norm(net.P-verts[v], axis=1)
-            if d.min() < eps: rail[i] = d.argmin()
-            elif i and np.linalg.norm(verts[v]-verts[rail[i-1]]) < eps: rail[i] = rail[i-1]
-        if np.linalg.norm(verts[rail[0]]-verts[rail[-1]]) < eps:
-            rail[rail == rail[0]] = rail[-1]
-        for i, v in enumerate(rail):
-            u = rail[i-1]
-            if u == v: continue
-            common = set(path[i-1]['support'][side]) & set(path[i]['support'][side])
-            check(common)
-            if side == 0: u, v = v, u
-            rims.append((u, v, common))
-            cuts.update((u, v))
+    for path in paths:
+        rows = np.array([[vertex(p) for p in station['arc']] for station in path])
+        strips.append((rows, path))
+        for side, col in enumerate((0, -1)):
+            # Where the ball pivots about a vertex, many slices share one endpoint.
+            rail = rows[:, col]
+            for i, v in enumerate(rail):
+                d = np.linalg.norm(net.P-verts[v], axis=1)
+                if d.min() < eps: rail[i] = d.argmin()
+                elif i and np.linalg.norm(verts[v]-verts[rail[i-1]]) < eps: rail[i] = rail[i-1]
+            if np.linalg.norm(verts[rail[0]]-verts[rail[-1]]) < eps:
+                rail[rail == rail[0]] = rail[-1]
+            for i, v in enumerate(rail):
+                u = rail[i-1]
+                if u == v: continue
+                common = set(path[i-1]['support'][side]) & set(path[i]['support'][side])
+                check(common)
+                if side == 0: u, v = v, u
+                rims.append((u, v, common))
+                cuts.update((u, v))
 
     V = np.array(verts)
     # Split the original edges at rim contacts, once for both incident faces.
@@ -225,7 +261,8 @@ def stitch(part, net, job, path):
         check(np.all(np.cross(b-a, c-a) @ n >= -eps**2))
         tris.extend(tri)
         parent.extend([np.flatnonzero(net.facet == f)[0]]*len(t))
-    tris.extend(strip_mesh(V, rows, path, job))
+    for rows, path in strips:
+        tris.extend(strip_mesh(V, rows, path, job))
     manifold, table = names.stitched(net.s, part.names, V, np.array(tris), parent, job.kind)
     check(not manifold.is_empty() and manifold.volume() > part.manifold.volume())
     check(manifold.genus() == part.manifold.genus())

@@ -7,8 +7,8 @@ import pytest
 from .joints import misfit
 
 
-RIGHT = [1, 6, 7, 10, 11, 18, 19, 21, 23, 27, 35, 39, 44, 50, 62, 79, 84]
-WRONG = 30, 45, 54
+RIGHT = [1, 6, 7, 10, 11, 18, 19, 21, 23, 27, 35, 39, 44, 50, 54, 62, 79, 84]
+WRONG = 30, 45
 
 KNOWN_FAILURE = pytest.mark.xfail(strict=True, reason='the ball does not fit everywhere yet')
 
