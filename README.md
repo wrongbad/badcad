@@ -8,9 +8,9 @@ two engines under one api: fast meshes for 3d prints, or exact curves and STEP f
 
 [API reference](#api-reference): `python -m badcad.docs --short`
 
-**what we asked the agent**
+**example prompt for an agent**
 
-> Using badcad, make me a working cutaway model of a four-cylinder car engine so I can see how everything works together. Make it look like a real manufactured engine, with realistic materials, fasteners, fillets, and subtle chamfers on machined edges.
+> Using github.com/wrongbad/badcad, make me a working cutaway model of a four-cylinder car engine so I can see how everything works together. Make it look like a real manufactured engine, with realistic materials, fasteners, fillets, and subtle chamfers on machined edges.
 >
 > Make me a beautiful little product demo video of it running and coming apart, and an interactive 3D model I can explore.
 
