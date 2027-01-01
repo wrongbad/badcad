@@ -304,6 +304,39 @@ whole script. to have the best of both, design in `opencascade`, and use `part.m
 if unsure, stay with `manifold`. it can make threads, any hull, and the rounded letters above, and `opencascade` can't.
 see `python -m badcad.docs engine Solid.meshed` for switching and converting.
 
+# scenes and motion
+
+`part.glb('part.glb')` writes one solid for a 3D viewer. for an assembly, add the parts to a scene.
+here's a crank you can spin or take apart
+
+```py
+scene = Scene()
+crank = scene.group('crank')
+crank.add(cube(60, 12, 5).move(-6, -6, 0), color='#ed672b')
+steel = Material('#bbc2ca', metallic=.85, roughness=.25)
+grip = crank.add(cylinder(d=10, h=24), name='grip', material=steel).move(48, 0, 5)
+
+spin = Animation('running', duration=4, loop=True)
+for f in spin.frames(61):
+    f[crank].rotate(z=720*f.t)
+scene.add(spin)
+
+lift = Animation('take apart', duration=2, control='slider')
+lift.at(0)[grip].move(z=0)
+lift.at(2)[grip].move(z=30)
+scene.add(lift)
+scene.glb('crank.glb')
+```
+
+scene builders change in place. use the same solid on several nodes to share a mesh.
+a group puts the pivot at its own origin. each frame starts at the rest pose and works in the
+node's local axes. `f.time` is seconds, `f.t` goes from 0 to 1. sample both endpoints,
+independently of the video's frame rate. for sparse keys keep the same sequence of transforms
+so the exporter can split large turns. sample curved paths yourself
+
+the file holds named clips. loop and control are hints in each clip's `extras` for your viewer.
+the viewer decides what plays and how to light it. see `python -m badcad.docs Scene Animation`
+
 # write, inspect, fix
 
 results and mistakes are text. to look at it, `part.png('lid.png')` needs no jupyter either

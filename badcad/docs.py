@@ -20,6 +20,7 @@ SECTIONS = {
     'Shape': 'Shape',
     'Face and edge queries': 'names.Faces names.Edges names.EdgePath',
     'Files and previews': 'load_stl save_3mf load_step load_step_parts save_step display',
+    'GLB scenes': 'Scene Node Material Animation',
     'Engines and resolution': ('engine get_circular_segments set_circular_segments '
                                'set_min_circular_angle set_min_circular_edge_length'),
     'Errors': 'EngineError NameConflict NameNotFound FilletError',

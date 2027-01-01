@@ -544,6 +544,14 @@ class Solid:
             return binary
 
 
+    def glb(self, filename=None):
+        """Write a binary glTF file and return self, or return bytes without a filename."""
+        from .scene import Scene
+        scene = Scene()
+        scene.add(self)
+        data = scene.glb(filename)
+        return self if filename is not None else data
+
     def threemf(self, filename=None, name='part', color=None):
         """Write a 3MF file with this solid as one object. See save_3mf().
         Without a filename, return the file as bytes."""

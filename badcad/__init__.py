@@ -19,3 +19,4 @@ are conventionally in millimeters.
     part.stl('plate.stl')
 """
 from .badcad import *
+from .scene import Scene, Node, Material, Animation
