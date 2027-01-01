@@ -21,6 +21,9 @@ pedals, 1,345 lines of python for the parts and assembly. [more about it](#a-who
 from badcad import *
 
 base  = square(80, 44, center=True).extrude(8)
+base  = base.fillet(base.faces.side.sharp(), 6)
+base  = base.chamfer(base.faces.top | base.faces.bottom, 0.25)
+
 wall  = (square(40, 32) + circle(d=40).move(20, 32)).extrude(12).rotate(x=90).align(x=0, ymax=22, zmin=0)
 boss  = cylinder(d=26, h=18).rotate(x=90).move(0, 22, 32)
 bore  = cylinder(d=14, h=60, center=True).rotate(x=90).move(z=32)
@@ -28,7 +31,6 @@ screw = cylinder(d=6, h=20)
 
 part  = base + wall + boss - bore - screw.move(-30, -8) - screw.move(30, -8)
 
-part  = part.fillet(base.faces.side.sharp(), 6)                 # corners of the base
 part  = part.fillet(base.faces.top & wall.faces, 4)             # where the wall stands on it
 part  = part.fillet(wall.faces.top & boss.faces.side, 3)        # foot of the boss
 part  = part.chamfer(base.faces.top & screw.faces.side, 2)      # both screw holes
