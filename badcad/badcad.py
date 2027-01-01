@@ -10,7 +10,7 @@ from .display import display
 from .normals import triangle_normals
 from .loft import polygon_nearest_alignment
 from .path import PolyPath, Arc, Curve, arc, bezier, helix, spline
-from .text import text2svg
+from .text import text2svg, text2outlines
 from .svg import svg2polygons, svg2outlines
 from .dxf import dxf2polygons, dxf2outlines
 from . import names as _names
@@ -478,8 +478,8 @@ class Solid:
         return Solid(*_names.whole(self.manifold.minkowski_difference(other.manifold).as_original(), 'minkowski'))
 
     def png(self, filename, elev=25, azim=-60, size=800, color='#6aa0c8', light=(0.4, -0.6, 0.8), max_edge=None):
-        """Render to a PNG file without Jupyter or a GL context (needs
-        matplotlib). elev / azim set the camera like matplotlib's view_init.
+        """Render to a PNG file without Jupyter or a GL context.
+        elev / azim set the camera like matplotlib's view_init.
         Returns self, like stl().
 
         matplotlib sorts each triangle by its centre, so long thin triangles
@@ -487,14 +487,11 @@ class Solid:
         every edge longer than `max_edge` (mm). The default is 1/40 of the
         largest bounding box size. A smaller value is more accurate but
         slower. max_edge=0 does not split."""
-        try:
-            import matplotlib
-            matplotlib.use('Agg')
-            import matplotlib.colors as mcolors
-            import matplotlib.pyplot as plt
-            from mpl_toolkits.mplot3d.art3d import Poly3DCollection
-        except ImportError as e:
-            raise ImportError('Solid.png() needs matplotlib: pip install matplotlib') from e
+        import matplotlib
+        matplotlib.use('Agg')
+        import matplotlib.colors as mcolors
+        import matplotlib.pyplot as plt
+        from mpl_toolkits.mplot3d.art3d import Poly3DCollection
         m = self.meshed().manifold
         if max_edge is None:
             x0, y0, z0, x1, y1, z1 = self.bounding_box()
@@ -1043,9 +1040,12 @@ def sweep(shape, path, twist=0, closed=False, x_axis=None):
 def text(t, size=10, font="Helvetica", fn=8):
     """Return glyph outlines as a `Shape`, with y pointing up. `size` is the
     font size, not the measured letter height. `fn` controls subdivisions
-    per Bézier segment. Requires both the `text` and `svg` extras."""
-    polys = svg2outlines(text2svg(t, size=size, font=font), fn=fn)
-    return polygons(polys).mirror(y=1)
+    per Bézier segment.
+
+    `font` is a family that is installed, and can end in a weight and style:
+    `'DejaVu Sans Bold'`. `'sans-serif'`, `'serif'` and `'monospace'` are the
+    same DejaVu fonts everywhere, because matplotlib brings them along."""
+    return polygons(text2outlines(t, size=size, font=font, fn=fn))
 
 def threads(d=8, h=8, pitch=1, depth_ratio=0.6, trap_scale=1, starts=1, fn=0, pitch_fn=8, lefty=False):
     """A threaded mesh of outside diameter `d` and height `h`, along +z.

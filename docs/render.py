@@ -10,8 +10,7 @@ that follows a block shows what the block left behind, as VIEWS says. In the tab
 of docs/fillets.md, each image shows what the code below it gives. Blocks of 
 ```pycon must print exactly what the page says they print.
 
-It needs nothing that badcad doesn't, apart from pycairo and svgelements for text(), and
-the opencascade extra for the snippets about engines.
+It needs nothing that badcad doesn't, apart from the opencascade extra for the snippets about engines.
 """
 import ast, doctest, json, os, re, struct, sys, tempfile, time, zlib
 import numpy as np

@@ -23,7 +23,7 @@ def svg2outlines(svg, fn=8, autoclose=True):
                 elif isinstance(s, svgelements.Line):
                     p.line(tuple(s.end))
                 elif isinstance(s, svgelements.QuadraticBezier):
-                    p.bez([tuple(s.control1), tuple(s.end)])
+                    p.bez([tuple(s.control), tuple(s.end)])
                 elif isinstance(s, svgelements.CubicBezier):
                     p.bez([tuple(s.control1), tuple(s.control2), tuple(s.end)])
                 elif isinstance(s, svgelements.Close):

@@ -41,9 +41,9 @@ you point at an edge by what it is: `base.faces.top & wall.faces` is where the t
 # install
 
 ```bash
-# everything (jupyter previews, text, svg, png). on linux, first: sudo apt install libcairo2-dev pkg-config
+# everything (adds jupyter previews and svg import)
 pip install "badcad[all]"
-# only numpy and manifold3d, enough for plain scripts
+# enough for scripts and agents, with text and png renders
 pip install badcad
 # with the opencascade engine, for exact shapes and STEP files
 pip install "badcad[opencascade]"

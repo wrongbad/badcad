@@ -4,7 +4,7 @@ import pytest
 import badcad
 from badcad import (
     arc, bezier, circle, cube, cylinder, dxf, ellipse, helix, load_step, load_step_parts,
-    polygon, polygons, save_step, spline, square, sweep, text,
+    polygon, polygons, save_step, spline, square, svg2outlines, sweep, text, text2svg,
 )
 from badcad.badcad import dxf2polygons
 from badcad.path import PolyPath
@@ -111,8 +111,6 @@ def test_offset_of_free_curves(engine):
 # text
 
 def test_text(engine):
-    pytest.importorskip('cairo')
-    pytest.importorskip('svgelements')
     t = text('Org&8')
     part = cube(80, 60, 3).move(-20, -30) - t.extrude(1).move(z=2.5)
     assert part.volume() == pytest.approx(14400 - t.area() / 2, rel=1e-5)
@@ -120,6 +118,20 @@ def test_text(engine):
         moved = t.offset(d)
         assert np.sign(moved.area() - t.area()) == np.sign(d)
         moved.extrude(1).meshed()
+
+def test_text_fonts(engine):
+    plain, bold = text('yo', font='DejaVu Sans'), text('yo', font='DejaVu Sans Bold')
+    assert bold.area() > 1.2 * plain.area()
+    x0, y0, x1, y1 = text('yo', size=20, font='monospace').bounds()
+    assert (x0, y1) == pytest.approx((4, -4), abs=1e-3)     # where the ink starts
+    assert text(' ').area() == 0
+    assert text('$5$', font='monospace').bounds()[2] > x1 / 2   # not taken for math
+
+def test_text2svg(engine):
+    pytest.importorskip('svgelements')
+    drawn = polygons(svg2outlines(text2svg('Org&8'))).mirror(y=1)
+    assert drawn.area() == pytest.approx(text('Org&8').area(), rel=1e-4)
+    assert drawn.bounds() == pytest.approx(text('Org&8').bounds(), abs=1e-3)
 
 
 # sweeps along curves

@@ -24,7 +24,7 @@ SECTIONS = {
                                'set_min_circular_angle set_min_circular_edge_length'),
     'Errors': 'EngineError NameConflict NameNotFound FilletError',
     'Outline tools': 'Arc Curve path.Helix PolyPath path.radpoly',
-    'Conversion': ('svg2polygons svg2outlines svg.shape2svg text2svg dxf2polygons '
+    'Conversion': ('svg2polygons svg2outlines svg.shape2svg text2svg text2outlines dxf2polygons '
                    'dxf2outlines triangle_normals polygon_nearest_alignment'),
     'Extras': 'gcode.Engraver',
 }
