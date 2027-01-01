@@ -3,7 +3,7 @@ import numpy as np
 from manifold3d import Error, triangulate
 
 from . import names
-from .fillets import _solid, _shape, ROUND, FilletError
+from .fillets import _groups, _solid, _shape, ROUND, FilletError
 
 
 def octant(loop, normals, center, r, k, verts, tris):
@@ -66,7 +66,9 @@ def planar_faces(net, contacts, V, r):
             loop.extend(contacts[h][0])
             h = after[h]
         if h != start: return None
-        loops.setdefault(f, []).append(loop)
+        # A collapsed rectangle can leave a segment or a single contact.
+        loop = [v for i, v in enumerate(loop) if v != loop[i-1]]
+        if len(loop) >= 3: loops.setdefault(f, []).append(loop)
     faces, parent = [], []
     for f, borders in loops.items():
         n = net.normal[f]
@@ -77,7 +79,7 @@ def planar_faces(net, contacts, V, r):
         tri = np.concatenate(borders)[t]
         faces.extend(tri)
         parent.extend([np.flatnonzero(net.facet == f)[0]]*len(t))
-    return np.array(faces), np.array(parent)
+    return np.array(faces, int).reshape(-1, 3), np.array(parent, int)
 
 
 def stitch(part, net, job):
@@ -87,7 +89,15 @@ def stitch(part, net, job):
     # Both ends of even an unselected edge may retreat by one radius.
     edges = np.flatnonzero(net.wall)
     lengths = np.linalg.norm(net.P[net.end[edges]] - net.P[net.start[edges]], axis=1)
-    if np.any(lengths <= (2+ROUND)*r): return None
+    if np.any(lengths < (2-ROUND)*r): return None
+    short = edges[lengths <= (2+ROUND)*r]
+    if len(short) and not np.array_equal(net.wall, net.chosen): return None
+    # Split the rounding error between both ends so the two patches
+    # use the same center throughout, including their interior vertices.
+    anchors = net.P.copy()
+    for h in short:
+        offset = net.P[net.end[h]] - net.P[net.start[h]]
+        anchors[net.start[h]] += offset * (.5 - r/np.linalg.norm(offset))
     verts, tris, ends = [], [], {}
     contacts = {}
     angles = np.arange(k)*np.pi/(2*k)
@@ -110,7 +120,7 @@ def stitch(part, net, job):
             for (h, _, j), profile in zip(sectors, profiles):
                 contacts[h] = profile, j
             continue
-        p = net.P[v]
+        p = anchors[v]
         loop = np.arange(len(verts), len(verts)+k*len(walls))
         ns = []
         for i, (h, rows, _) in enumerate(sectors):
@@ -132,13 +142,30 @@ def stitch(part, net, job):
             verts.extend(p+r*points[len(loop):])
             tris.extend(patch+loop[0])
 
+    V = np.array(verts)
+    if len(short):
+        # The center path is a point. Identify the two profiles sample
+        # by sample, including transitive contacts at collapsed faces.
+        left = np.concatenate([ends[h] for h in short])
+        right = np.concatenate([ends[net.twin[h]][::-1] for h in short])
+        if np.any(np.linalg.norm(V[left]-V[right], axis=1) > 2*ROUND*r): return None
+        group = _groups(len(V), left, right)
+        _, index = np.unique(group, return_inverse=True)
+        index = index.ravel()
+        sums = np.zeros((index.max()+1, 3))
+        np.add.at(sums, index, V)
+        V = sums / np.bincount(index)[:, None]
+        tris = index[np.array(tris)].tolist()
+        ends = {h: index[row] for h, row in ends.items()}
+        contacts = {h: (index[row], j) for h, (row, j) in contacts.items()}
+
     for h, row in ends.items():
         other = net.twin[h]
         if other < h: continue
         far = ends[other][::-1]
+        if np.array_equal(row, far): continue
         for a,b,c,d in zip(row,row[1:],far,far[1:]):
             tris.extend([(b,a,c), (b,c,d)])
-    V = np.array(verts)
     result = planar_faces(net, contacts, V, r)
     if result is None: return None
     faces, parent = result

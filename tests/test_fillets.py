@@ -381,10 +381,30 @@ def test_fillets_that_just_touch():
     for box in cube(40, 30, 20), cube(30, 20, 20):
         for fn in (16, 32, 64): rounded(box, box.faces.sharp(), 10, fn=fn)
 
-@pytest.mark.xfail(strict=True, reason='a tunnel far too small to see is left when a cube turns into a ball')
 def test_cube_to_ball():
     box = cube(20, 20, 20)
-    rounded(box, box.faces.sharp(), 10, fn=64)
+    ball = rounded(box, box.faces.sharp(), 10, fn=64)
+    points = names.Surfaces(ball.manifold, ball.names).verts
+    np.testing.assert_allclose(np.linalg.norm(points-10, axis=1), 10, atol=1e-8)
+
+
+@pytest.mark.parametrize('lengths', [(20, 30, 40), (20, 20, 40)])
+def test_collapsed_sweeps(lengths):
+    box = cube(*lengths, center=True).rotate(10, 20, 30)
+    new = rounded(box, box.faces.sharp(), 10, fn=64)
+    x, y, z = np.subtract(lengths, 20)
+    want = 20*(x*y+y*z+z*x) + 100*np.pi*(x+y+z) + 4000*np.pi/3
+    assert np.isclose(volume(new), want, rtol=.005)
+
+
+@pytest.mark.parametrize('delta', [-.5, .5, 2])
+def test_sweep_roundoff(delta):
+    box = cube(20 + delta*10*fillets.ROUND, 20, 20, center=True)
+    new = box.fillet(box.faces.sharp(), 10, fn=32)
+    points = names.Surfaces(new.manifold, new.names).verts
+    span = np.ptp(points[:, 0])
+    expected = 20 if abs(delta) < 1 else 20 + delta*10*fillets.ROUND
+    assert abs(span - expected) < 1e-8
 
 def test_pipes():
     for r1, r2, r, change in ((10, 10, 2, 21.52), (10, 10, 5, 132.1), (10, 6, 2, 17.3), (10, 6, 5, 105.6), (10, 9.9, 5, 132.2), (10, 9.5, 2, 21.06)):

@@ -86,3 +86,12 @@ in-plane offsets equal and give its indices to both sweeps in opposite
 order. A single sweep ends on the third face. Follow the contact chains
 to triangulate the retained planar faces, including these end profiles.
 Separating bends still use the existing rolling construction.
+
+## Zero-length sweeps
+
+On fully selected orthogonal meshes, if the edge length differs from
+twice the radius by at most ROUND times the radius, split the residual
+equally between the endpoints. The center path reduces to one point.
+The profile remains an arc shared by the two patches. Merge matching
+samples transitively, omit the strip, and discard planar loops reduced
+to a point or segment. Larger overlaps still defer to the general engine.
