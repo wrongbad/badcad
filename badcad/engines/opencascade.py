@@ -22,7 +22,7 @@ from OCP.BRep import BRep_Builder, BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 from OCP.BRepBndLib import BRepBndLib
-from OCP.BRepBuilderAPI import (BRepBuilderAPI_GTransform, BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace,
+from OCP.BRepBuilderAPI import (BRepBuilderAPI_Copy, BRepBuilderAPI_GTransform, BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace,
     BRepBuilderAPI_MakeSolid, BRepBuilderAPI_MakeVertex, BRepBuilderAPI_MakeWire, BRepBuilderAPI_Sewing, BRepBuilderAPI_Transform)
 from OCP.BRepCheck import BRepCheck_Analyzer
 from OCP.BRepClass import BRepClass_FaceClassifier
@@ -48,7 +48,7 @@ from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS, TopoDS_Compound
 from OCP.TColStd import TColStd_Array1OfInteger, TColStd_Array1OfReal
 from OCP.TColgp import TColgp_Array1OfPnt
-from OCP.TopTools import TopTools_IndexedMapOfShape, TopTools_ListOfShape
+from OCP.TopTools import TopTools_IndexedDataMapOfShapeListOfShape, TopTools_IndexedMapOfShape, TopTools_ListOfShape
 from OCP.gp import gp_Ax1, gp_Ax2, gp_Ax3, gp_Circ, gp_Dir, gp_Dir2d, gp_Elips, gp_GTrsf, gp_Pln, gp_Pnt, gp_Pnt2d, gp_Trsf, gp_Vec
 from . import EngineError
 from .manifold import flats
@@ -247,6 +247,7 @@ class Body:
         return ids.pop() if len(ids) == 1 else -1
 
     def as_original(self): return _new(self.shape)
+    def simplify(self): return _merge_same(self) if self.labels else self
 
     def placed(self):
         """(original id, transform) of each original that has faces here"""
@@ -431,7 +432,23 @@ def _boolean(bodies, op):
     _warn_nearly_parallel(bodies)
     api = _combine([b.shape for b in bodies], op)
     shape = _compound(_solids(api.Shape()))
-    return Body(shape, _follow(shape, api, bodies))
+    out = Body(shape, _follow(shape, api, bodies))
+    if _lost(out, bodies, op):
+        raise EngineError('opencascade lost a part of these solids. Where they only touch along a curved face, let them overlap a little. Or try solid.meshed()')
+    return out
+
+def _lost(out, bodies, op, room=1e-3):
+    """OpenCascade can drop a solid, or all of them, and report no error. These signs of it are quick to check"""
+    first, *rest = bodies
+    lo, hi = zip(*(np.array(b.box).reshape(2, 3) for b in (rest if op == OpType.Subtract else bodies)))
+    lo, hi = np.min(lo, 0), np.max(hi, 0)
+    if op == OpType.Add:    # it has to reach as far as they did
+        box = np.array(out.box).reshape(2, 3)
+        return not out.labels or (box[0] > lo + room).any() or (box[1] < hi - room).any()
+    if op == OpType.Subtract and not out.labels:    # then the cutters have to cover it
+        box = np.array(first.box).reshape(2, 3)
+        return (box[0] < lo - room).any() or (box[1] > hi + room).any() or first.volume() > sum(b.volume() for b in rest) * (1 + 1e-6)
+    return False
 
 def _follow(shape, api, bodies, new=None):
     """The labels of a result's faces"""
@@ -535,13 +552,37 @@ def _merge(shape):
     u.Build()
     return u.Shape()
 
-def _sections(wires, ends=('bottom', 'top')):
-    """A solid through closed wires, straight from each to the next"""
+def _merge_same(body):
+    """Joins the pieces of each face that something had cut apart, but not two faces that came from different places"""
+    u = ShapeUpgrade_UnifySameDomain(body.shape, True, True, False)
+    beside = TopTools_IndexedDataMapOfShapeListOfShape()
+    TopExp.MapShapesAndAncestors_s(body.shape, TopAbs.TopAbs_EDGE, TopAbs.TopAbs_FACE, beside)
+    for i in range(1, beside.Extent() + 1):
+        if len({(id, t.tobytes(), k) for id, t, k in (body.labels[body.faces.FindIndex(f) - 1] for f in _items(beside.FindFromIndex(i)))}) > 1:
+            u.KeepShape(beside.FindKey(i))
+    u.Build()
+    past, faces = u.History(), _map(u.Shape(), TopAbs.TopAbs_FACE)
+    if faces.Extent() == len(body.labels) or not _same(body.shape, u.Shape()): return body
+    labels = [None] * faces.Extent()
+    for i, label in enumerate(body.labels):
+        f = body.face(i)
+        for g in _items(past.Modified(f)) or [f]:
+            j = faces.FindIndex(g)
+            if j: labels[j-1] = label
+    return body if None in labels else Body(u.Shape(), labels)
+
+def _same(old, new):
+    """True if merging faces did no harm"""
+    return _valid(new) and len(_solids(new)) == len(_solids(old)) and abs(_volume(new) - _volume(old)) <= 1e-6 * abs(_volume(old))
+
+def _sections(wires, ends=('bottom', 'top'), match=False):
+    """A solid through closed wires, straight from each to the next. match: they can have different numbers of edges"""
     t = BRepOffsetAPI_ThruSections(True, True, 1e-6)
-    t.CheckCompatibility(False)
+    t.CheckCompatibility(match)
     for w in wires: t.AddWire(w)
     t.Build()
     shape = t.Shape()
+    if not _valid(shape): raise EngineError('opencascade made a broken solid through these outlines. Try badcad.engine("manifold")')
     if _volume(shape) < 0: shape = shape.Reversed()
     return _own(shape, **{ends[0]: t.FirstShape(), ends[1]: t.LastShape()})
 
@@ -552,7 +593,7 @@ def _outline(region):
 
 def loft(shapes, heights, match='arc'):
     lift = lambda z: np.column_stack((np.eye(3), (0, 0, z)))
-    return _sections([TopoDS.Wire_s(_transform(_outline(s), lift(z))) for s, z in zip(shapes, heights)])
+    return _sections([TopoDS.Wire_s(_transform(_outline(s), lift(z))) for s, z in zip(shapes, heights)], match=True)
 
 def sweep(shape, p, t, r, ang, closed=False):
     if closed: raise _no('closed sweep()')
@@ -1283,9 +1324,21 @@ def save_step(filename, parts):
     _hush()
     doc = TDocStd_Document(TCollection_ExtendedString('XmlOcaf'))
     shapes, colors = (tool(doc.Main()) for tool in (XCAFDoc_DocumentTool.ShapeTool_s, XCAFDoc_DocumentTool.ColorTool_s))
-    inner = {}
-    for name, body, color in parts:
-        shape = body.solids[0] if len(body.solids) == 1 else body.shape
+    inner, merged = {}, []
+    def whole(shape):
+        """Without the seams that booleans leave in flat and round faces. Names don't matter here. Uses of one part stay uses of one part"""
+        for old, new in merged:
+            if old.IsPartner(shape): break
+        else:
+            old = shape.Located(TopLoc_Location())
+            new = _merge(old)
+            if not _same(old, new): new = old
+            merged.append((old, new))
+        return new.Located(shape.Location()).Oriented(new.Orientation() if shape.Orientation() == old.Orientation() else TopAbs.TopAbs_REVERSED)
+    wholes = [whole(body.solids[0] if len(body.solids) == 1 else body.shape) for _, body, _ in parts]
+    for (name, _, color), shape in zip(parts, wholes):
+        # One that is where it was made would only be the pattern for its moved copies, and not a part in the file
+        if shape.Location().IsIdentity() and sum(shape.IsPartner(w) for w in wholes) > 1: shape = BRepBuilderAPI_Copy(shape).Shape()
         label = shapes.AddShape(shape, False)
         TDataStd_Name.Set_s(label, TCollection_ExtendedString(str(name), True))
         part = TDF_Label()

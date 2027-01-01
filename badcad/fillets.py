@@ -16,6 +16,7 @@ r, and the shape does not depend on them.
 """
 import heapq
 import itertools
+import warnings
 import numpy as np
 from .names import FilletError
 from manifold3d import Manifold, Mesh64, OpType, Error, get_circular_segments
@@ -54,7 +55,24 @@ def fillet(part, query, r, sharp=40, uneven=None, fn=0, kind='fillet'):
         if best is None or change < best[0]: best = change, new
         if not change: break
     if best is None: raise failed
+    _warn_oversized(s, mask, best[1], r, kind)
     return best[1]
+
+
+class Oversized(UserWarning):
+    """A fillet or chamfer took away, or filled up, a whole flat face beside its edges, and went on past it"""
+
+def _warn_oversized(s, mask, new, r, kind):
+    """A radius that just fits still touches the plane of the face, as where a post turns into a dome"""
+    V = new.mesh_arrays()[0]
+    for k in np.unique(s.surface[s.half_edges[3][mask]]):
+        tri = np.flatnonzero((s.surface == k) & s.normals.any(1))
+        n, on = s.normals[tri[0]], s.verts[s.tris[tri]]
+        if abs((on - on[0, 0]) @ n).max() > ROUND*r: continue    # not flat
+        if not len(V) or abs((V - on[0, 0]) @ n).min() > 10*FINE*r:
+            warnings.warn(f'this {kind} of {r:g} is too large for faces.{".".join(s.paths[k])}. It went right across it, which can change the size of the part. '
+                'Compare bounding_box(), or take a smaller one', Oversized, stacklevel=5)
+            return
 
 
 def _shape(manifold):

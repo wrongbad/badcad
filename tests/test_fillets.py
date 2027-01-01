@@ -1,3 +1,4 @@
+import warnings
 import numpy as np
 import pytest
 
@@ -6,6 +7,7 @@ from badcad import (
     get_circular_segments, names, polygon, sphere, square, sweep,
 )
 
+from badcad.fillets import Oversized
 from .fillet_helpers import ball_fits, volume
 
 
@@ -362,6 +364,17 @@ def test_a_radius_as_large_as_the_post():
     for r in (4.9, 5, 5.5, 6):
         rounded(post, post.faces.top & post.faces.side, r, -dome(r), .002, fn=128)
         rounded(block - pocket, pocket.faces.bottom & pocket.faces.side, r, dome(r), .002, fn=128)
+
+def test_an_oversized_radius_warns():
+    """It took the top off, and left the box lower, without a word"""
+    box = cube(60, 40, 25)
+    with pytest.warns(Oversized, match='cube.top'): low = box.fillet(box.faces.top, 50)
+    assert low.bounding_box()[5] < 20
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        for r in (5, 19.9, 20): assert np.isclose(box.fillet(box.faces.top, r).bounding_box()[5], 25)
+        post = cylinder(d=10, h=20)
+        post.fillet(post.faces.top & post.faces.side, 5)
 
 def test_fillets_that_just_touch():
     for box in cube(40, 30, 20), cube(30, 20, 20):

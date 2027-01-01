@@ -143,4 +143,5 @@ with `@`, each side of an edge can have its own size
 
 - strongly crumpled meshes can raise `FilletError`, or keep a tiny tunnel
 - opposite fillets that touch exactly (`r` is half the thickness) can leave tunnels too small to see
-- `r` well above the size of the part gets less exact, with no error. compare `volume()` and `bounding_box()`
+- an `r` too large for a flat face can make the part smaller. when that whole face is gone, `manifold` gives an `Oversized` warning, and `opencascade` raises `FilletError`
+- `r` well above the size of the part gets less exact, and not always with a warning. compare `volume()` and `bounding_box()`

@@ -53,8 +53,8 @@ into one `fillet` or `chamfer` call. A `NameNotFound` error lists the names that
 
 ## Asserts can check for errors
 
-badcad raises no error for a cut that misses, or a fillet so large that it eats into the part. They show
-in the bounds and the volume:
+badcad raises no error for a cut that misses. A fillet so large that it eats into the part gives at most
+an `Oversized` warning. Both show in the bounds and the volume:
 
 ```py
 print(part)                       # bounds, volume and triangle count

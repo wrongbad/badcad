@@ -392,8 +392,8 @@ def replace_mesh(manifold, table, verts, tris, parent):
 
 def simplify(manifold, table, tolerance):
     """Fewer triangles for what still counts as the same solid"""
-    if _exact(manifold):    # it has no extra vertices to lose
-        return manifold, table
+    if _exact(manifold):    # only faces that were cut apart
+        return manifold.simplify(), table
     s = Surfaces(manifold, table)
     if not s.names:
         return manifold.simplify(tolerance), table

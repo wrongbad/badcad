@@ -5,8 +5,8 @@ import pytest
 pytest.importorskip('OCP')
 import badcad
 from badcad import (
-    EngineError, arc, circle, conic, cube, cylinder, difference, hull, hull2d, polygon,
-    sphere, spline, square,
+    EngineError, arc, circle, conic, cube, cylinder, difference, hull, hull2d, load_step_parts, loft,
+    polygon, save_step, sphere, spline, square,
 )
 from badcad.path import radpoly
 from badcad.engines.opencascade import NearlyParallel
@@ -157,6 +157,63 @@ def test_step(tmp_path):
     text = (tmp_path / 'part.step').read_text()
     assert text.count('ADVANCED_FACE') == 7 and text.count('CYLINDRICAL_SURFACE') == 1
     with pytest.raises(EngineError): part.meshed().step(tmp_path / 'no.step')
+
+def test_step_merges_split_faces(tmp_path):
+    floor, wall = cube(80, 60, 8), cube(8, 60, 70)
+    part = floor + wall
+    olds = {'a': part, 'b': part.move(100), 'c': part.rotate(z=90).move(z=99), 'd': part.mirror(x=1)}
+    save_step(tmp_path / 'l.step', [(n, s) for n, s in olds.items()])
+    parts = load_step_parts(tmp_path / 'l.step')
+    # one that wasn't moved was once left out, if there were moved copies of it
+    boxes = lambda solids: sorted(tuple(np.round(s.bounding_box(), 6) + 0.) for s in solids)
+    assert boxes(s for _, s, _ in parts) == boxes(olds.values())
+    for _, solid, _ in parts:
+        assert solid.manifold.faces.Extent() == 8 < part.manifold.faces.Extent() and near(solid.volume(), part.volume())
+    # b and c are still two uses of one part
+    assert (tmp_path / 'l.step').read_text().count('MANIFOLD_SOLID_BREP') == 3
+
+def test_simplify_joins_only_what_was_one_face():
+    box, slab = cube(20, 20, 20), cube(5, 40, 40).move(8, -5, 10)
+    part = (box - slab) + (box & slab)
+    assert part.manifold.faces.Extent() == 10
+    whole = part.simplify()
+    assert whole.manifold.faces.Extent() == 6 and near(whole.volume(), 8000) and whole.faces.names == box.faces.names
+    edge = box.faces.top & box.faces.front
+    assert [len(e.points) for e in whole.edges(edge)] == [2] and near(whole.edges(edge)[0].length(), 20)
+    assert whole.fillet(edge, 2).volume() < 8000
+
+    a, b = cube(10, 10, 10), cube(10, 10, 10).move(10)
+    both = (a + b).simplify()
+    assert both.manifold.faces.Extent() == 10
+    assert near(both.edges(a.faces.top & a.faces.left)[0].length(), 10) and near(both.edges(b.faces.top & b.faces.right)[0].length(), 10)
+
+def test_loft_between_different_outlines():
+    s, c, h = square(24, 24, center=True), circle(d=14), circle(d=20, fn=6)
+    for shapes, z in (([s, c], [0, 20]), ([c, s], [0, 20]), ([s, c.move(5, 3)], [0, 20]), ([c, s, h], [0, 10, 20]), ([circle(d=20, fn=3), s], [0, 9])):
+        part = loft(shapes, z)
+        assert part.genus() == 0 and part.faces.names == ['loft.bottom', 'loft.side', 'loft.top']
+        for k, near_end in (0, 1e-4), (-1, -1e-4): assert part.slice(z[k] + near_end).area() == pytest.approx(shapes[k].area(), rel=1e-3)
+        # straight lines between convex outlines stay inside their hull, and hold at least the mesh with the shortest ones
+        badcad.engine('manifold')
+        flats = [polygon(x.to_polygons()[0]) for x in shapes]
+        if len(z) == 2: assert loft(flats, z, match='arc').volume()*.95 < part.volume() <= hull(loft(flats, z)).volume()*1.001
+        badcad.engine('opencascade')
+
+def test_a_lost_solid_is_an_error(monkeypatch):
+    """OpenCascade can give nothing, or only some of the solids, and report no error"""
+    from badcad.engines import opencascade as occ
+    real, a, b = occ._combine, cube(10, 10, 10), cube(10, 10, 10).move(5)
+    class Lossy:
+        def __init__(self, api, shape): self.api, self.shape = api, shape
+        def __getattr__(self, name): return getattr(self.api, name)
+        def Shape(self): return self.shape
+    for left in (), (a.manifold.shape,):
+        monkeypatch.setattr(occ, '_combine', lambda shapes, op, *z: Lossy(real(shapes, op, *z), occ._compound(left)))
+        with pytest.raises(EngineError, match='lost'): a + b
+    monkeypatch.setattr(occ, '_combine', lambda shapes, op, *z: Lossy(real(shapes, op, *z), occ._compound([])))
+    with pytest.raises(EngineError, match='lost'): a - b
+    monkeypatch.undo()
+    assert (a - cube(30, 30, 30, center=True)).is_empty() and (a - a).is_empty()
 
 def test_warns_where_opencascade_goes_wrong():
     a = cylinder(40, 9, center=True)

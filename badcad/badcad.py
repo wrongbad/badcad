@@ -321,7 +321,12 @@ class Solid:
     def simplify(self, tolerance=0):
         """Remove vertices that move no surface more than `tolerance` (mm):
         the extra edges that booleans and refine() leave on flat faces.
-        With 0, use the tolerance of the solid (see precision())."""
+        With 0, use the tolerance of the solid (see precision()).
+
+        The opencascade engine has no such vertices. There, this joins the
+        pieces of a face that was cut apart, and ignores `tolerance`. Faces
+        of different solids stay apart, so that queries still find them.
+        step() joins those too."""
         return Solid(*_names.simplify(self.manifold, self.names, tolerance))
 
     def project(self):
@@ -942,7 +947,8 @@ def loft(shapes, heights, match='arc'):
     the sides are stitched by arc length (match='arc') or by the shorter
     diagonal at each step (match='shortest'). Layers of a similar form
     give the best result: offsets of one outline, or a square to a
-    circle. The result is one mesh, with no faces between the layers."""
+    circle. The result is one mesh, with no faces between the layers.
+    The opencascade engine matches the corners itself, and ignores `match`."""
     if len(shapes) != len(heights) or len(shapes) < 2:
         raise ValueError('loft needs two or more shapes, and one height for each')
     if any(z1 <= z0 for z0, z1 in zip(heights, heights[1:])):
