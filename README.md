@@ -41,7 +41,7 @@ you point at an edge by what it is: `base.faces.top & wall.faces` is where the t
 # install
 
 ```bash
-# everything (adds jupyter previews and svg import)
+# everything: jupyter previews, svg import, the opencascade engine and the test tools
 pip install "badcad[all]"
 # enough for scripts and agents, with text and png renders
 pip install badcad
@@ -368,7 +368,7 @@ python -m pytest
 python -m pytest tests/test_fillets.py -k chamfer
 ```
 
-tests for optional features skip when their dependencies are missing. install `.[test,all,opencascade]` to exercise both engines and the optional features.
+tests for optional features skip when their dependencies are missing. install `.[all]` to exercise both engines and the optional features.
 
 # credits
 

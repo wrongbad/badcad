@@ -22,7 +22,7 @@ test = ["pytest>=7"]
 jupyter = ["pythreejs", "nbformat"]
 svg = ["svgelements"]
 opencascade = ["cadquery-ocp-novtk>=7.9,<7.10; python_version >= '3.10'"]
-all = ["pythreejs", "nbformat", "svgelements"]
+all = ["badcad[test,jupyter,svg,opencascade]"]
 
 [project.urls]
 Homepage = "https://github.com/wrongbad/badcad"
