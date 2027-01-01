@@ -126,18 +126,29 @@ class Solid:
         ```"""
         return _engines.of(self.manifold).fillet(self, query, r, sharp, uneven, fn)
 
-    def chamfer(self, query, r=None, sharp=40, uneven=None, fn=0):
+    def chamfer(self, query, r=None, sharp=40, uneven=None, fn=0, join_type='round', miter_limit=None):
         """Bevel selected edges. Like `fillet()`, but cuts a flat face named
         `chamfer.side` at distance `r` along both adjacent faces. Assign a
-        size to each face for an asymmetric bevel. Around an inside corner, as
-        at the rim of a pocket, it keeps its distance and turns as a cone. With
-        the opencascade engine the flats meet in a sharp ridge there.
+        size to each face for an asymmetric bevel.
+
+        - `join_type`: how the bevel turns an inside corner, as at the rim of
+          a pocket. `round` goes round it as a cone, at the same distance as
+          along the edges. `miter` runs the flats on until they meet.
+        - `miter_limit`: with `miter`, corners where the flats would meet further
+          out than this many times the size are round. With 2, those are the
+          ones under 60 degrees. By default there is no limit.
 
         ```py
         block = cube(30, 20, 8)
         bevel = block.chamfer(block.faces.top @ 5 & block.faces.front @ 2)
+        pocket = block - cube(10, 10, 20).move(5, 5, 4)
+        mouth = pocket.chamfer(pocket.faces.sharp().near(10, 5, 8), 1, join_type='miter')
         ```"""
-        return _engines.of(self.manifold).fillet(self, query, r, sharp, uneven, fn, 'chamfer')
+        if join_type not in ('round', 'miter'): raise ValueError(f"join_type is 'round' or 'miter', not {join_type!r}")
+        if miter_limit is None: miter_limit = np.inf
+        if not miter_limit >= 1: raise ValueError(f'miter_limit is 1 or more, not {miter_limit}')
+        most = miter_limit if join_type == 'miter' else 1
+        return _engines.of(self.manifold).fillet(self, query, r, sharp, uneven, fn, 'chamfer', most)
 
     # TODO add visual properties (e.g. color, texture)
 
@@ -885,26 +896,26 @@ def cylinder(h=1, d=1, r=None, center=False, fn=0, outer=False):
     ```py
     washer = cylinder(h=2, d=20) - cylinder(h=2, d=8, outer=True)
     ```"""
-    r = r or d/2
+    r = d/2 if r is None else r
     return Solid(*_names.tag(_engines.current().conic(h, r, r, center, fn, outer), 'cylinder', _names.ends))
 
 def conic(h=1, d1=1, d2=1, r1=None, r2=None, center=False, fn=0, outer=False):
     """A cone or frustum along +z. Set the bottom size with `d1` or `r1`
-    and the top with `d2` or `r2`. Use `d2=0` for a point. Centering and
+    and the top with `d2` or `r2`. Use `d2=0` or `r2=0` for a point. Centering and
     mesh resolution work as in `cylinder()`.
 
     ```py
     countersink = conic(h=3, d1=4, d2=10)
     ```"""
-    return Solid(*_names.tag(_engines.current().conic(h, r1 or d1/2, r2 or d2/2, center, fn, outer), 'conic', _names.ends))
+    return Solid(*_names.tag(_engines.current().conic(h, d1/2 if r1 is None else r1, d2/2 if r2 is None else r2, center, fn, outer), 'conic', _names.ends))
 
 def sphere(d=1, r=None, fn=0):
     """A ball centered at the origin. Give diameter `d` or radius `r`. On a mesh, `fn` sets equatorial resolution."""
-    return Solid(*_names.whole(_engines.current().sphere(r or d/2, fn), 'sphere'))
+    return Solid(*_names.whole(_engines.current().sphere(d/2 if r is None else r, fn), 'sphere'))
 
 def circle(d=1, r=None, fn=0, outer=False):
     """A disk at the origin. Diameter, radius, segment count and `outer` work as in `cylinder()`."""
-    return Shape(_engines.current().circle(r or d/2, fn, outer))
+    return Shape(_engines.current().circle(d/2 if r is None else r, fn, outer))
 
 def ellipse(x=2, y=1, fn=0):
     """An ellipse centered at the origin with full width `x` and height `y`."""

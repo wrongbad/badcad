@@ -141,6 +141,8 @@ with `@`, each side of an edge can have its own size
 
 ## limits
 
+- on `opencascade`, a chamfer only turns round a corner where the walls stand square on a flat face. else it raises `FilletError`,
+  and `join_type='miter'` may do
 - strongly crumpled meshes can raise `FilletError`, or keep a tiny tunnel
 - opposite fillets that touch exactly (`r` is half the thickness) can leave tunnels too small to see
 - an `r` too large for a flat face can make the part smaller. when that whole face is gone, `manifold` gives an `Oversized` warning, and `opencascade` raises `FilletError`

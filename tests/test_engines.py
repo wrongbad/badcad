@@ -127,11 +127,9 @@ def test_sizes_on_edges():
 @pytest.mark.parametrize('lean', [0, 7, 15, 25])
 @pytest.mark.parametrize('add', [True, False], ids=['union', 'cut'])
 @pytest.mark.parametrize('sizes', [(2, 2), (1, 2)], ids=['equal', 'unequal'])
-def test_chamfer_round_a_leaning_post(lean, add, sizes):
-    """
-    Both engines agree, but for the corners. There the flats of opencascade run on until they meet, and those of manifold 
-    turn round the corner as a cone. A slit between them once made manifold lose whole corners
-    """
+@pytest.mark.parametrize('join', ['round', 'miter'])
+def test_chamfer_round_a_leaning_post(lean, add, sizes, join):
+    """Both engines agree. The flats meet at the corners, where a slit between them once made manifold lose whole corners"""
     turn = np.arange(4)*np.pi/2 + .3
     found = []
     for engine in ('manifold', 'opencascade'):
@@ -139,16 +137,50 @@ def test_chamfer_round_a_leaning_post(lean, add, sizes):
         plate = cube(60, 60, 8, center=True)
         post = polygon(12*np.c_[np.cos(turn), np.sin(turn)]).extrude(40, center=True).rotate(y=lean)
         part = plate + post if add else plate - post
-        found.append(part.chamfer(plate.faces.top @ sizes[0] & post.faces.side @ sizes[1]).volume() - part.volume())
-    tilt, middle = np.radians(lean), turn + np.pi/4
-    outline = np.c_[np.cos(turn)/np.cos(tilt), np.sin(turn)]    # of the post, where it goes through the top
-    along = np.roll(outline, -1, 0) - outline
-    along /= np.linalg.norm(along, axis=1)[:, None]
-    bend = np.arccos((along*np.roll(along, 1, 0)).sum(1))
-    high = sizes[1]*np.sqrt(1 - (np.cos(middle)*np.sin(tilt))**2)    # how far up each wall the flat goes
-    ridge = (sizes[0]**2*(np.tan(bend/2) - bend/2)*(high + np.roll(high, 1))/6).sum()
-    found[1] -= ridge if add else -ridge
+        query = plate.faces.top @ sizes[0] & post.faces.side @ sizes[1]
+        if lean and join == 'round' and engine == 'opencascade':    # no true cone
+            with pytest.raises(badcad.FilletError, match='stand square'): part.chamfer(query)
+            return
+        found.append(part.chamfer(query, join_type=join).volume() - part.volume())
     assert found[0] == pytest.approx(found[1], rel=2e-3) and (found[0] > 0) == add
+
+@pytest.mark.parametrize('add', [True, False], ids=['union', 'cut'])
+@pytest.mark.parametrize('angle', [5, 10, 30, 60, 90])
+def test_chamfer_turns_sharp_corners(angle, add):
+    """As far from the corner as from the walls, and exactly so here"""
+    t, found = np.radians(angle), {}
+    points = np.array([(0, 0), (25, 0), (25*np.cos(t), 25*np.sin(t))])
+    around = np.linalg.norm(points - np.roll(points, 1, 0), axis=1).sum()
+    for engine in ('manifold', 'opencascade'):
+        badcad.engine(engine)
+        plate, post = cube(160, 160, 8, center=True), polygon(points).extrude(40, center=True)
+        part, edges = plate + post if add else plate - post, plate.faces.top & post.faces.side
+        for join, limit in (('round', None), ('miter', None), ('miter', 2)):
+            new = part.chamfer(edges, 2, join_type=join, miter_limit=limit)
+            assert len(new.decompose()) == 1 and new.genus() == part.genus() and new.faces.names == sorted([*part.faces.names, 'chamfer.side'])
+            found[engine, join, limit] = abs(new.volume() - part.volume())
+        # the part may be turned
+        turned = part.rotate(20, 30, 40)
+        assert turned.chamfer(edges, 2).volume() == pytest.approx(part.chamfer(edges, 2).volume(), rel=1e-6)
+    assert found['opencascade', 'round', None] == pytest.approx(2*around + pi*8/3, rel=1e-6)
+    for how in (('round', None), ('miter', None), ('miter', 2)):
+        assert found[('manifold', *how)] == pytest.approx(found[('opencascade', *how)], rel=3e-4)
+
+def test_chamfer_corners_of_other_parts():
+    found = []
+    for engine in ('manifold', 'opencascade'):
+        badcad.engine(engine)
+        plate = cube(60, 60, 8, center=True)
+        a, b = cube(10, 10, 40, center=True).move(-15), cube(10, 10, 20, center=True).move(15)
+        slot = polygon([arc((0, -6), (0, 6), r=9)]).extrude(40, center=True)
+        ell = polygon([(0, 0), (40, 0), (40, 12), (14, 12), (14, 30), (0, 30)]).extrude(10)
+        row = []
+        for part, edges in ((plate - a + b, plate.faces.top & (a.faces | b.faces)), (plate - slot, plate.faces.top & slot.faces.side),
+                (plate + slot, plate.faces.top & slot.faces.side), (ell, ell.faces.top @ 3 & ell.faces.side @ 1.5)):
+            row.append(part.chamfer(edges, 1.5).volume() - part.volume())
+        found.append(row)
+    assert found[0] == pytest.approx(found[1], rel=5e-4, abs=1e-6)
+    assert found[1][0] == pytest.approx(0, abs=1e-6)    # cut from the one, filled round the other
 
 def test_no_triangles_until_asked():
     part, plate, _ = drilled()
@@ -262,3 +294,13 @@ def test_rounded_matrices_keep_round_faces():
             assert wall['kind'] == 'cylinder' and wall['radius'] == pytest.approx(3*size, rel=1e-5)
     squashed, = cylinder(10, 6).scale(1, 1.001, 1).faces.cylinder.side.surfaces
     assert squashed['kind'] == 'curved'
+
+def test_a_radius_of_nothing():
+    """It once counted as not given, and then the default size was used"""
+    for engine in ('manifold', 'opencascade'):
+        badcad.engine(engine)
+        for part in (conic(h=3, r1=1, r2=0), conic(h=3, r1=0, r2=1), conic(h=3, d1=2, d2=0)):
+            assert part.volume() == pytest.approx(pi, rel=5e-3)
+        assert circle(r=0).is_empty()
+        for make in (lambda: cylinder(h=1, r=0), lambda: sphere(r=0), lambda: conic(h=1, r1=0, r2=0)):
+            with pytest.raises(ValueError): make()

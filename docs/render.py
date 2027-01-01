@@ -41,6 +41,7 @@ VIEWS = {
     'corners':  (1000, 380, [('soft', {}), ('three', {})]),
     'pipes':    (640, 460, [('_', dict(turn=28, tilt=22))]),
     'chamfers': (640, 420, [('_', {})]),
+    'miter':    (1000, 340, [('soft', dict(turn=-12, tilt=62)), ('sharp', dict(turn=-12, tilt=62))]),
     'sizes':    (1000, 260, [('ramp', {}), ('bevel', {}), ('mixed', {})]),
 }
 

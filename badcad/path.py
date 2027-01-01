@@ -193,7 +193,7 @@ def helix(d=1, pitch=1, turns=1, r=None, lefty=False):
     ```py
     spring = sweep(circle(d=1), helix(d=10, pitch=3, turns=4))
     ```"""
-    return Helix(r or d/2, pitch, turns, lefty)
+    return Helix(d/2 if r is None else r, pitch, turns, lefty)
 
 
 class PolyPath:

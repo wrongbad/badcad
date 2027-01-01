@@ -504,6 +504,21 @@ def test_chamfer_reaches_no_further_into_sharp_corners():
                 no_fins(flattened(part, top & tool.faces.side, 1.5), 1.5)
 
 
+def test_mitered_chamfers():
+    """The flats meet, unless that is further out than a limit"""
+    ell = polygon([(0, 0), (40, 0), (40, 12), (14, 12), (14, 30), (0, 30)]).extrude(10)
+    flattened(ell, ell.faces.top @ 3 & ell.faces.side @ 1.5, None, -(140*1.5*3/2 - (5-1)*1.5*3**2/3), 1e-6, join_type='miter')
+    plate, block = cube(60, 60, 6, center=True), square(20, 16, center=True).extrude(14)
+    flattened(plate + block, plate.faces.top @ 5 & block.faces.side @ 2, None, 72*5 + 4*2*5**2/3, 1e-5, join_type='miter')
+    for angle, limit, crisp in (20, None, True), (40, None, True), (40, 2, False), (59, 2, False), (61, 2, True), (40, 3, True), (90, 1.4, False), (90, 1.5, True):
+        t = np.radians(angle/2)
+        wedge = polygon([[0, 0], [25, -25*np.tan(t)], [25, 25*np.tan(t)]]).extrude(40, center=True)
+        new = (plate - wedge).chamfer(plate.faces.top & wedge.faces.side, 2, join_type='miter', miter_limit=limit)
+        assert new.contains((-2.05, 0, 2.99)) == (not crisp)
+    with pytest.raises(ValueError, match='join_type'): ell.chamfer(ell.faces.top, 1, join_type='square')
+    with pytest.raises(ValueError, match='miter_limit'): ell.chamfer(ell.faces.top, 1, join_type='miter', miter_limit=.5)
+
+
 # chamfers with two sizes. Some of these are by Johnathon Selstad, from #24
 
 def test_two_sizes_on_one_edge():

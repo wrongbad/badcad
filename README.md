@@ -232,8 +232,7 @@ more shapes in [docs/fillets.md](docs/fillets.md)
 # chamfers
 
 `chamfer` takes the same edges, and makes a flat in place of the arc. it cuts back by the same distance on both faces, whatever
-their angle. round an inside corner, as at the rim of a pocket, it keeps that distance too, so sharp corners are not cut deeper
-(`opencascade` runs the flats on until they meet)
+their angle
 
 ```py
 plate = cube(40, 30, 10, center=True)
@@ -245,6 +244,18 @@ part
 ```
 
 ![countersunk hole and a chamfered plate](img/chamfers.png)
+
+round an inside corner, as at the rim of a pocket, it keeps that distance too. `join_type='miter'` runs the flats on until they
+meet, for crisp corners. the sharper the corner, the further out that is, and with `miter_limit=2` those under 60° stay round
+
+```py
+soft  = yo.chamfer(yo.faces.top & yo.faces.side, 0.4)
+
+sharp = t.offset(1, 'miter').extrude(2) - t.extrude(2)
+sharp = sharp.chamfer(sharp.faces.top & sharp.faces.side, 0.4, join_type='miter')
+```
+
+![round corners, and mitered ones](img/miter.png)
 
 with `@`, each side can have its own size. `f.top @ 5` is 5 across the top, measured from its edges
 
@@ -299,7 +310,7 @@ Solid(x 0..40, y 0..30, z 0..5, volume 5748.67, 7 faces)
 'opencascade'
 ```
 
-faces, names, queries, fillets and chamfers work the same on both. `BADCAD_ENGINE=opencascade python part.py` switches a
+faces, names, queries, fillets and chamfers work the same on both, but for a few corners that only `manifold` can do. `BADCAD_ENGINE=opencascade python part.py` switches a
 whole script. to have the best of both, design in `opencascade`, and use `part.meshed()` for the fast checks
 
 if unsure, stay with `manifold`. it can make threads, any hull, and the rounded letters above, and `opencascade` can't.

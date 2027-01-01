@@ -30,7 +30,8 @@ REACH = 10      # how far a tool goes on past the end of its edge, before it is 
 PARALLEL = 1 - (10*ROUND)**2
 
 
-def fillet(part, query, r, sharp=40, uneven=None, fn=0, kind='fillet'):
+def fillet(part, query, r, sharp=40, uneven=None, fn=0, kind='fillet', miter=1):
+    """`miter`: how many times its size a chamfer may reach at a corner. Where it would be more, it turns as a cone"""
     s = _names.Surfaces(part.manifold, part.names)
     mask, sizes = _names.edge_sizes(query, s, part, r, kind)
     least, r = float(sizes[mask].min()), float(sizes[mask].max())
@@ -40,7 +41,7 @@ def fillet(part, query, r, sharp=40, uneven=None, fn=0, kind='fillet'):
     left, right = s.half_edges[3], s.half_edges[4]
     bend = np.arccos(np.clip((s.normals[left] * s.normals[right]).sum(1)[mask].min(), -1, 1))
     job = _Job(r, np.cos(np.radians(sharp)), least/10 if uneven is None else uneven, 
-        fn or get_circular_segments(r), bend, kind)
+        fn or get_circular_segments(r), bend, kind, miter)
     before, best, failed = _shape(part.manifold), None, None
     # Slices that follow the creases of the mesh give clean rims. But crumpled faces have no order to follow, which 
     # may leave crumbs or tunnels. So if the part gets more or fewer pieces or tunnels, compare with plain slices
@@ -530,8 +531,8 @@ class _Faces:
 
 class _Job:
     """One fillet or chamfer, with its choices"""
-    def __init__(self, r, sharp, uneven, fn, bend, kind):
-        self.kind, self.flat = kind, kind == 'chamfer'
+    def __init__(self, r, sharp, uneven, fn, bend, kind, miter=1):
+        self.kind, self.flat, self.miter = kind, kind == 'chamfer', miter
         # for a chamfer, r is the largest size and only a unit for lengths
         self.r, self.sharp, self.uneven, self.follow = r, sharp, uneven, True
         # flat strips across the widest fillet. Samples are as far apart as those strips are wide
@@ -708,7 +709,7 @@ class _Job:
         v = net.start[h]
         at = net.P[v]
         i = next(i for i, (w, *_) in enumerate(around) if w == h)
-        mine, skip, planes = {i, (i-1) % q}, set(), []    # face i is on this edge's left, i-1 on its right
+        mine, skip, planes, reach = {i, (i-1) % q}, set(), [], REACH*r    # face i is on this edge's left, i-1 on its right
         for face, j, beyond in (i, (i+1) % q, (i+1) % q), (i-1, (i-1) % q, (i-2) % q):
             other = around[j][0]    # the next edge along a face that both share
             if not net.chosen[other] or net.convex[other] != net.convex[h]: continue
@@ -720,6 +721,8 @@ class _Job:
                     n = cones[h][0]
                     n = -n if n @ out > 0 else n
                 else: n = _unit(-out - _unit(net.P[net.end[other]] - at))
+                ahead = max(-n @ out, 1e-3)
+                reach = max(reach, 1.1*r*np.sqrt(max(0, 1 - ahead**2))/ahead)    # two flats can meet far out
                 planes.append((n, n @ at - ROUND*r))    # a little past it, or rounding would leave a slit between the two
                 skip.add(beyond)
         for j, (_, tris, _) in enumerate(around):
@@ -729,7 +732,7 @@ class _Job:
                 past = OVERLAP*r/2    # a cut goes on a little into the open, and what is added a little into the part
                 if n @ out > 0: planes.append((-n, -(n @ at + (past if sign > 0 else 0))))
                 else: planes.append((n, n @ at - (0 if sign > 0 else past)))
-        return planes, REACH*r if planes else 0
+        return planes, reach if planes else 0
 
     def cones(self, net, faces, runs):
         """
@@ -760,7 +763,7 @@ class _Job:
                 far, far_b = np.linalg.norm(a), np.linalg.norm(b)
                 a, side = a/far, np.cross(n, a/far)
                 angle = np.arctan2(b @ side, b @ a) % (2*np.pi)
-                if angle > np.pi*(1 + FINE): continue
+                if angle > np.pi*(1 + FINE) or self.miter*np.cos(angle/2) > 1 - FINE: continue    # the flats may meet
                 floor, rows = _Faces(net, tris, at, 2*max(far, far_b), False), []
                 for t in np.linspace(0, 1, max(1, int(np.ceil(angle/self.turn - ROUND))) + 1):
                     x = at + (far + (far_b-far)*t)*(np.cos(t*angle)*a + np.sin(t*angle)*side)

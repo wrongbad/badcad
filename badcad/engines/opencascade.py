@@ -396,7 +396,9 @@ def conic(h, r1, r2, center=False, fn=0, outer=False):
     make = BRepPrimAPI_MakeCylinder(ax, float(r1), float(h)) if abs(r1 - r2) < 1e-9 else BRepPrimAPI_MakeCone(ax, float(r1), float(r2), float(h))
     return _ends(make.Shape())
 
-def sphere(r, fn=0): return _new(BRepPrimAPI_MakeSphere(float(r)).Shape())
+def sphere(r, fn=0):
+    if r <= 0: raise ValueError('a sphere needs a radius over 0')
+    return _new(BRepPrimAPI_MakeSphere(float(r)).Shape())
 
 def boolean(bodies, op):
     first, *rest = bodies
@@ -649,7 +651,7 @@ def sweep_curve(shape, path, x):
     last /= np.linalg.norm(last)
     return _new(shape, tuple(map(name, _faces(shape))))
 
-def fillet(part, query, r, sharp=40, uneven=None, fn=0, kind='fillet'):
+def fillet(part, query, r, sharp=40, uneven=None, fn=0, kind='fillet', miter=1):
     from .. import names
     from ..badcad import Solid
     s = Surfaces(part.manifold, part.names)
@@ -658,6 +660,7 @@ def fillet(part, query, r, sharp=40, uneven=None, fn=0, kind='fillet'):
     if not mask.any(): raise names.FilletError('the faces along these edges are already smooth')
     twin = s.half_edges[2]
     body = _rounded(part.manifold, s, {int(s.edge_of[h]): (h, float(sizes[h]), float(sizes[twin[h]])) for h in np.flatnonzero(mask).tolist()}, kind)
+    if kind == 'chamfer': body = _turned_corners(part.manifold, body, s, mask, sizes, np.radians(sharp), miter)
     id = body.new_id
     return Solid(body, names.join(body, part.names, names._new_table(id, names.Whole(kind, 'side'))))
 
@@ -678,6 +681,75 @@ def _rounded(body, s, edges, kind):
     shape, id = _compound(_solids(api.Shape())), Manifold.reserve_ids(1)
     out = Body(shape, _follow(shape, api, [body], (id, STILL, 0)))
     out.new_id = id
+    return out
+
+def _turned_corners(body, new, s, mask, sizes, sharp, miter):
+    """
+    OpenCascade runs the flats of a chamfer on until they meet. Where that is over `miter` times the size away from the
+    corner, this takes off what lies outside the cone round the corner, as the manifold engine does. Only for a flat face
+    with a wall that stands square on it, since else it is no true cone
+    """
+    from ..names import FilletError
+    start, end, twin, left, right, _ = s.half_edges
+    chosen = np.flatnonzero(mask | mask[twin])
+    def way(h, v):
+        """The direction of a half edge where it starts or ends at v"""
+        c = BRepAdaptor_Curve(TopoDS.Edge_s(body.edge(int(s.edge_of[h])).Oriented(TopAbs.TopAbs_FORWARD)))
+        ahead = s.along[h]
+        t, p, d = c.FirstParameter() if (v == 'start') == ahead else c.LastParameter(), gp_Pnt(), gp_Vec()
+        c.D1(t, p, d)
+        d = _at(d)*(1 if ahead else -1)
+        return d/max(np.linalg.norm(d), 1e-300), _at(p), t
+    spikes = {1: [], -1: []}
+    for h in chosen.tolist():
+        v, f = start[h], left[h]
+        before = [g for g in chosen.tolist() if end[g] == v and left[g] == f and g != twin[h]]
+        here = np.flatnonzero(start == v)
+        if len(before) != 1 or len(here) != 3: continue
+        g = before[0]
+        up = next(k for k in here.tolist() if k not in (h, twin[g]))
+        (d1, _, _), (d2, at, t) = way(g, 'end'), way(h, 'start')
+        n = _normal(body.face(int(f)), body.edge(int(s.edge_of[h])), t)
+        turn = np.arctan2(np.cross(d2, d1) @ n, d1 @ d2)    # over 0 if the two edges turn away from each other on this face
+        if turn <= sharp or miter*np.cos(turn/2) > 1 - 1e-6 or up in chosen: continue
+        where = f'at the corner ({", ".join(f"{x:.4g}" for x in at)})'
+        d, high = float(sizes[h]), float(sizes[twin[h]])
+        if (d, high) != (float(sizes[g]), float(sizes[twin[g]])):
+            raise NotImplementedError(f'chamfers of different sizes cannot turn {where} with join_type="round"')
+        rise, _, _ = way(up, 'start')
+        sign = 1 if rise @ n < 0 else -1    # 1 if it cuts, and -1 if it fills
+        plane = BRepAdaptor_Surface(body.face(int(f))).GetType() == GeomAbs.GeomAbs_Plane
+        if not plane or _curve(body.edge(int(s.edge_of[up])))[0] != 'line' or abs(rise @ n) < 1 - 1e-9:
+            raise FilletError(f'the opencascade engine can only turn a chamfer round a corner where the walls stand square on a flat '
+                f'face, and not {where}. Try join_type="miter" without a miter_limit, or solid.meshed()')
+        a, b = np.cross(n, d1), np.cross(n, d2)     # from the corner to the two ends of the arc
+        middle = (a + b)/np.linalg.norm(a + b) if turn < np.pi - 1e-6 else d1
+        # the rim of a curved edge may meet the other one further out than straight ones do
+        straight = all(_curve(body.edge(int(s.edge_of[x])))[0] == 'line' for x in (g, h))
+        reach = d*(1.02 if straight else 1.5)
+        outline = np.array([at, at + reach*a, at + reach/max(np.cos(turn/2), .01)*middle, at + reach*b])
+        foot = at - sign*high*n
+        cone = BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(*foot), gp_Dir(*sign*n)), 0.0, 1.05*d, 1.05*high).Shape()
+        block = hull_points(np.vstack((outline - sign*1.05*high*n, outline + sign*.05*high*n)))
+        own = lambda shape: Body(shape, [(new.new_id, STILL, 0)]*_map(shape, TopAbs.TopAbs_FACE).Extent())
+        spike = own(block.shape) - own(cone)
+        # Another chamfer that comes in here would be lost with the spike
+        floor = _combine([BRepBuilderAPI_MakeFace(_wire3(outline), True).Shape(), cone], OpType.Subtract).Shape()
+        for x in chosen.tolist():
+            if x > twin[x] or s.edge_of[x] in (s.edge_of[g], s.edge_of[h]): continue
+            beside = f in (left[x], right[x])
+            away = BRepExtrema_DistShapeShape(floor if beside else spike.shape, body.edge(int(s.edge_of[x]))).Value()
+            far = float(sizes[x if left[x] == f else twin[x]]) if beside else max(float(sizes[x]), float(sizes[twin[x]]))
+            if away < far - 1e-6:
+                raise FilletError(f'the opencascade engine cannot turn this chamfer {where}, since another one is too near. '
+                    'Try a smaller size, join_type="miter" without a miter_limit, or solid.meshed()')
+        spikes[sign].append(spike)
+    if not any(spikes.values()): return new
+    # all that was cut and all that was filled, without the spikes
+    cut, fill = (boolean([boolean(x, OpType.Subtract), *spikes[sign]], OpType.Subtract) for x, sign in (([body, new], 1), ([new, body], -1)))
+    out = boolean([boolean([body, cut], OpType.Subtract), fill], OpType.Add)
+    if not _valid(out.shape): raise FilletError('opencascade made a broken solid at a corner of this chamfer. Try solid.meshed()')
+    out.new_id = new.new_id
     return out
 
 def _along_contour(api, i, body, s, edges):
@@ -1139,6 +1211,7 @@ def polygons(outlines, rule=FillRule.EvenOdd):
     return _regions(wires, outlines, rule) if rule != FillRule.EvenOdd or _crossing(wires) else _fill(wires)
 
 def circle(r, fn=0, outer=False):
+    if r <= 0: return Region()
     edge = BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), float(r))).Edge()
     return Region(_face(BRepBuilderAPI_MakeWire(edge).Wire()))
 
