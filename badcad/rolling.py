@@ -155,6 +155,8 @@ def stitch(part, net, job, path):
             d = np.linalg.norm(net.P-verts[v], axis=1)
             if d.min() < eps: rail[i] = d.argmin()
             elif i and np.linalg.norm(verts[v]-verts[rail[i-1]]) < eps: rail[i] = rail[i-1]
+        if np.linalg.norm(verts[rail[0]]-verts[rail[-1]]) < eps:
+            rail[rail == rail[0]] = rail[-1]
         for i, v in enumerate(rail):
             u = rail[i-1]
             if u == v: continue
