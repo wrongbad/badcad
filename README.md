@@ -8,7 +8,17 @@ two engines under one api: fast meshes for 3d prints, or exact curves and STEP f
 
 [API reference](#api-reference): `python -m badcad.docs --short`
 
-[![a practice organ with its bench, pedalboard and keyboard rack, coming apart into its parts and back together](https://raw.githubusercontent.com/wrongbad/organ-console/main/docs/images/overview.webp)](https://github.com/wrongbad/organ-console)
+**what we asked the agent**
+
+> Using badcad, make me a working cutaway model of a four-cylinder car engine so I can see how everything works together. Make it look like a real manufactured engine, with realistic materials, fasteners, fillets, and subtle chamfers on machined edges.
+>
+> Make me a beautiful little product demo video of it running and coming apart, and an interactive 3D model I can explore.
+
+![A cutaway inline-four runs, shows its valve train and crankshaft, then comes apart and reassembles](img/inline_four.webp)
+
+the [python model](docs/inline_four.py) has 407 parts and [two animation clips](#scenes-and-motion). one runs the
+four-stroke cycle, the other pulls the engine apart. we asked the agent for a second pass on the chamfers.
+it exported a GLB with badcad and rendered the movie with Embree.
 
 **[organ-console](https://github.com/wrongbad/organ-console)** is a whole practice organ in badcad: 660 bodies, 32 moving
 pedals, 1,345 lines of python for the parts and assembly. [more about it](#a-whole-project)
@@ -393,6 +403,8 @@ Solid(x 0..40, y 0..30, z 0..20, volume 10319.6, 2576 triangles)
 ```
 
 # a whole project
+
+[![a practice organ with its bench, pedalboard and keyboard rack, coming apart into its parts and back together](https://raw.githubusercontent.com/wrongbad/organ-console/main/docs/images/overview.webp)](https://github.com/wrongbad/organ-console)
 
 [organ-console](https://github.com/wrongbad/organ-console) is a 32-note pedalboard, a bench and a rack for two keyboards, with
 lumber, 3d printed parts, electronics and every screw in place. one python model gives
