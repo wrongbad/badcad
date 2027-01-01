@@ -556,8 +556,9 @@ class _Job:
         self.overlap = OVERLAP
 
     def fillet(self, part, mask, sizes):
+        self.span = 0.    # how far from an outside edge the widest cut reaches
         new = self.round(part, mask, sizes)
-        return self.tidy(new)
+        return self.tidy(new, self.leftovers(part, mask))
 
     def round(self, part, mask, sizes, again=False):
         net, r = _Net(part, mask, self, sizes), self.r
@@ -601,6 +602,7 @@ class _Job:
             if self.follow:
                 v = int(net.start[path[0]]), int(net.end[path[-1]])
                 slices = self.align(net, slices, closed, sign, [not closed and self.fades(net, faces[x]) for x in v])
+            if sign > 0: self.span = max(self.span, *(np.linalg.norm(s[z] - s['p']) for s in slices for z in 'ab'))
             runs.append(([] if closed else [path[0], int(net.twin[path[-1]])], sign, slices))
         # Trace across run boundaries as well as contacts beyond a face.
         # A single supported run already has a continuous pair of rims.
@@ -635,6 +637,34 @@ class _Job:
         if add: part = self.joined(part, add, OpType.Add)
         if cut: part = self.joined(part, cut, OpType.Subtract)
         return part
+
+    def leftovers(self, part, mask):
+        """
+        A test for what a cut has left between its tool and the edge, where a round face bulges out between two slices. It
+        takes the corners and triangles of some pieces of the result, and tells which of them are such crumbs: thin, all
+        within reach of a chosen edge, and cut off a larger piece
+        """
+        s = _names.Surfaces(part.manifold, part.names)
+        start, end, _, left, right, _ = s.half_edges
+        h = np.flatnonzero(mask & (start < end))
+        a, d = s.verts[start[h]], s.verts[end[h]] - s.verts[start[h]]
+        out = (np.cross(s.normals[left[h]], s.normals[right[h]])*d).sum(1) > 0
+        a, d, old = a[out], d[out], s.verts[s.tris]
+        whole = _groups(len(s.verts), s.tris.ravel(), np.roll(s.tris, 1, axis=1).ravel())[s.tris[:, 0]]
+        def near(x):
+            return np.linalg.norm(a + _along(a, d, x)[:, None]*d - x, axis=1).min() < self.span*(1 + FINE) + self.overlap*self.r
+        def came_from(tris):
+            """The piece of the part that has these faces"""
+            size = np.linalg.norm(np.cross(tris[:, 1]-tris[:, 0], tris[:, 2]-tris[:, 0]), axis=1)
+            return whole[_nearest(old, tris[size.argmax()].mean(0))[0].argmin()]
+        def found(pieces):
+            """For each (volume, depth, corners, triangles that are not new)"""
+            crumbs = [i for i, (_, depth, x, _) in enumerate(pieces) if len(a) and depth < 2*self.uneven and all(map(near, x))]
+            if not crumbs: return []
+            origin = [came_from(t) for *_, t in pieces]
+            most = {o: max(p[0] for p, q in zip(pieces, origin) if q == o) for o in origin}
+            return [i for i in crumbs if pieces[i][0] < most[origin[i]]]
+        return found
 
     def joined(self, part, tools, op):
         tool = _new(Manifold.batch_boolean(tools, OpType.Add), self.kind)
@@ -760,6 +790,7 @@ class _Job:
             if j in mine or j in skip: continue
             for n in {net.facet[t]: net.n[t] for t in tris}.values():
                 if any(n @ self.normal(net, around[x][1]) > PARALLEL for x in mine): continue
+                if abs(n @ out) < ROUND: continue    # it runs along the edge, so it marks no end
                 past = self.overlap*r/2    # a cut goes on a little into the open, and what is added a little into the part
                 if n @ out > 0: planes.append((-n, -(n @ at + (past if sign > 0 else 0))))
                 else: planes.append((n, n @ at - (0 if sign > 0 else past)))
@@ -1534,7 +1565,7 @@ class _Job:
 
     # the result
 
-    def tidy(self, part):
+    def tidy(self, part, leftovers):
         """
         Without the threads and shells that are too thin to see, which rounding leaves where two surfaces nearly
         coincide. Simplifying numbers the faces anew, so find the old name of each by its place
@@ -1565,6 +1596,10 @@ class _Job:
         some[shell[round_]] = all_[shell[round_]] = True
         all_[shell[~round_]] = False
         drop |= some & (depth < 0) & (depth > -self.uneven) | all_ & (volume < volume.max())
+        solid = [i for i in np.unique(shell[~round_]) if volume[i] > 0 and not drop[i]]
+        if len(solid) > 1:
+            crumbs = leftovers([(volume[i], depth[i], V[np.unique(T[shell == i])], q[(shell == i) & ~round_]) for i in solid])
+            drop[[solid[i] for i in crumbs]] = True
         keep = ~drop[shell]
         _, facet = np.unique(np.c_[run, np.array(mesh.face_id).astype(np.int64)], axis=0, return_inverse=True)
         facet, order = facet.ravel(), np.argsort(size)
