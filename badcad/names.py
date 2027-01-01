@@ -1037,3 +1037,20 @@ class EdgePath:
     def __repr__(self):
         kind = 'closed' if self.closed else 'open'
         return f'EdgePath({len(self)} points, {kind}, length {self.length():.4g})'
+
+
+def stitched(s, table, verts, tris, parent, kind):
+    """Keep the placement and names of surviving faces. The last triangles are a new surface."""
+    surface = s.surface[parent]
+    group = np.array([p for p, _ in s.names])[surface]
+    extra = len(s.placed)
+    group = np.r_[group, np.full(len(tris)-len(parent), extra, int)]
+    transforms = np.array([t for _, t in s.placed] + [STILL])
+    faces = np.arange(len(tris))
+    result, base = build(verts, tris, group, faces, 0, transforms)
+    listed = Listed(_face_names(s, faces[:len(parent)], surface))
+    ids = {base+i: (*table.entry(id)[:2], listed) for i, (id, _) in enumerate(s.placed)}
+    ids[base+extra] = ((), (), Whole(kind, 'side'))
+    pieces = _new_pieces(s, table, base, transforms)
+    pieces[base+extra, frozenset((_new_token(),))] = STILL
+    return result, NameTable(ids, None, pieces)

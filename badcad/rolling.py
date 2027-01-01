@@ -1,4 +1,5 @@
 """Roll round a closed inside seam, cutting the two contact curves into the mesh."""
+import itertools
 import numpy as np
 from manifold3d import triangulate
 
@@ -99,8 +100,128 @@ def seam(net, job, runs):
     check(len(net.s.edge_paths(net.chosen & (net.start < net.end))) == 1)
     sides = [Side(net, np.flatnonzero(groups == i), ROUND*job.r) for i in ids]
     runs = sorted(runs, key=lambda run: np.linalg.norm(run[2][0]['p']-run[2][-1]['p']), reverse=True)
-    start = next((s[len(s)//2] for _, _, s in runs
-                  if all(abs(side.nearest(s[len(s)//2]['c'], job.r)[0]-job.r) < ROUND*job.r for side in sides)), None)
-    check(start is not None)
+    for _, _, slices in runs:
+        start = slices[len(slices)//2]
+        c = start['c']
+        if job.rest_on(sides, c, start['tan'], c) is not None: break
+    else: raise _Stop
     path = trace(job, sides, start)
+    for side, key in enumerate('ab'):
+        for x in path:
+            sup=list(x['support'])
+            sup[side]=tuple(sides[side].faces[abs(sides[side].planes(x[key])) < 3*ROUND*job.r])
+            x['support']=tuple(sup)
+        # Work along each crease from where contact arrives to where it leaves.
+        i = next((i for i,x in enumerate(path) if len(x['support'][side])==1), None)
+        check(i is not None)
+        seq=path[i:]+path[:i]
+        for support, block in itertools.groupby(seq, lambda x:x['support'][side]):
+            if len(support)!=2: continue
+            block=list(block)
+            a,b=block[0][key],block[-1][key]
+            d=b-a
+            last=0.
+            for x in block:
+                t=np.clip((x[key]-a)@d/max(d@d,1e-300),last,1.)
+                x[key]=a+t*d
+                last=t
     return path
+
+
+def stitch(part, net, job, path):
+    """Insert the rims in the old facets and join them with circular arcs."""
+    eps = 8*ROUND*job.r
+    verts = list(net.P)
+    def vertex(p):
+        i = len(verts)
+        verts.append(p)
+        return i
+
+    rows = np.array([[vertex(p) for p in job.arc(s)] for s in path])
+    rims, cuts = [], set()
+    for side, col in enumerate((0, -1)):
+        # Where the ball pivots about a vertex, many slices share one endpoint.
+        rail = rows[:, col]
+        for i, v in enumerate(rail):
+            d = np.linalg.norm(net.P-verts[v], axis=1)
+            if d.min() < eps: rail[i] = d.argmin()
+            elif i and np.linalg.norm(verts[v]-verts[rail[i-1]]) < eps: rail[i] = rail[i-1]
+        for i, v in enumerate(rail):
+            u = rail[i-1]
+            if u == v: continue
+            common = set(path[i-1]['support'][side]) & set(path[i]['support'][side])
+            check(common)
+            if side == 0: u, v = v, u
+            rims.append((u, v, common))
+            cuts.update((u, v))
+
+    V = np.array(verts)
+    # Split the original edges at rim contacts, once for both incident faces.
+    border = {}
+    cuts = np.array(sorted(cuts))
+    for h in np.flatnonzero((net.facet[np.arange(len(net.twin))//3] != net.facet[net.twin//3]) & ~net.chosen):
+        a, b = net.start[h], net.end[h]
+        d, q = V[b]-V[a], V[cuts]-V[a]
+        length = np.linalg.norm(d)
+        check(length > eps)
+        t = q @ d / length
+        on = (t>eps) & (t<length-eps) & (np.linalg.norm(q-t[:, None]*(d/length), axis=1)<eps)
+        points = [a, *cuts[on][np.argsort(t[on])], b]
+        for u, v in zip(points, points[1:]): border[u, v] = net.facet[h//3]
+
+    # Each directed rim segment has the surviving face on its left. On a
+    # crease the direction also decides which of the two faces survives.
+    edges = {}
+    for (u, v), f in border.items(): edges[f, u] = v
+    todo, rim = [], set()
+    for u, v, common in rims:
+        f = border.get((u, v)) if len(common)>1 else next(iter(common))
+        check(f in common)
+        edges[f, u] = v
+        rim.add((u, v))
+        todo.append((f, u))
+
+    # Follow each remaining polygon, crossing uncut edges to visit its neighbors.
+    seen, polygons = set(), {}
+    while todo:
+        f, start = todo.pop()
+        if (f, start) in seen: continue
+        u, loop = start, []
+        while True:
+            check((f, u) in edges and (f, u) not in seen)
+            seen.add((f, u))
+            loop.append(u)
+            v = edges[f, u]
+            if (u, v) not in rim:
+                check((v, u) in border)
+                todo.append((border[v, u], v))
+            u = v
+            if u == start: break
+        check(len(loop)>=3)
+        polygons.setdefault(f, []).append(loop)
+    tris, parent = [], []
+    for f, loops in polygons.items():
+        n = net.normal[f]
+        x = _unit(np.cross(n, np.eye(3)[abs(n).argmin()]))
+        axes = np.array([x, np.cross(n, x)]).T
+        t = triangulate([V[loop] @ axes for loop in loops], eps/10, False)
+        tri = np.concatenate(loops)[t]
+        a, b, c = V[tri].transpose(1, 0, 2)
+        check(np.all(np.cross(b-a, c-a) @ n >= -eps**2))
+        tris.extend(tri)
+        parent.extend([np.flatnonzero(net.facet == f)[0]]*len(t))
+    for i, row in enumerate(rows):
+        last = rows[i-1]
+        for a, b, c, d in zip(last, last[1:], row, row[1:]):
+            if a != c: tris.append((a, c, d))
+            if b != d: tris.append((a, d, b))
+    manifold, table = names.stitched(net.s, part.names, V, np.array(tris), parent, job.kind)
+    check(not manifold.is_empty() and manifold.volume() > part.manifold.volume())
+    return _solid(manifold, table)
+
+
+def roll(part, net, job, runs):
+    try:
+        return stitch(part, net, job, seam(net, job, runs))
+    except _Stop:
+        return None

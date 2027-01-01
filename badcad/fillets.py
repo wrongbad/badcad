@@ -567,9 +567,12 @@ class _Job:
             return self.round(new, rest, sizes, True)
 
         faces, runs = {v: net.sectors(v) for v in corners}, []
+        missed = False
         for path, closed in paths:
             sign = 1 if net.convex[path[0]] else -1
             slices = self.sections(net, path, closed, sign, (False, False))
+            if sign < 0 and not self.flat:
+                missed |= any(not any(s['on'][i] for s in slices) for i in (0, 1))
             if sign > 0:    # a cut that misses a face everywhere rests on that face's far edge instead
                 rest = [not any(s['on'][i] for s in slices) for i in (0, 1)]
                 if any(rest): slices = self.sections(net, path, closed, sign, rest)
@@ -577,6 +580,10 @@ class _Job:
                 v = int(net.start[path[0]]), int(net.end[path[-1]])
                 slices = self.align(net, slices, closed, sign, [not closed and self.fades(net, faces[x]) for x in v])
             runs.append(([] if closed else [path[0], int(net.twin[path[-1]])], sign, slices))
+        if missed and self.follow and not again and all(sign < 0 for _, sign, _ in runs):
+            from .rolling import roll
+            new = roll(part, net, self, runs)
+            if new is not None: return new
         cones = self.cones(net, faces, runs) if self.flat else {}
         for _, tool, sign in cones.values(): (cut if sign > 0 else add).append(tool)
         turned = {}
