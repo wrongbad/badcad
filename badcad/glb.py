@@ -164,7 +164,8 @@ class _Writer:
                 self.times[times] = self.accessor(times, bounds=True)
             rest = node._matrix()
             base = _trs(rest)
-            samples = [_trs(rest @ pose._matrix()) for pose in poses]
+            samples = [_trs(pose._matrix() if pose.absolute else rest @ pose._matrix())
+                       for pose in poses]
             for path in base:
                 values = np.array([s[path] for s in samples])
                 if path == 'rotation':

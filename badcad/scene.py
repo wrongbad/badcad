@@ -21,6 +21,17 @@ class Material:
 class _Pose:
     def __init__(self):
         self.ops = []
+        self.absolute = False
+
+    def look_at(self, position, target=(0, 0, 0)):
+        """Replace the pose with a view from position toward target, with Z up.
+        Both points are in the parent's coordinates (world mm for scene cameras).
+        On a keyframe this overrides the rest pose: f[cam].look_at(eye, focus).
+        """
+        view = _aim(_Pose(), np.subtract(target, position)).move(*position)
+        self.ops = view.ops
+        self.absolute = True
+        return self
 
     def move(self, x=0, y=0, z=0):
         """Translate in mm. Builder transforms mutate and return this object."""
@@ -75,6 +86,7 @@ class _Frame:
 class Animation:
     """Named clip in seconds. loop and control are viewer hints in animation.extras.
     Each frame[node] is a fresh local transform relative to the node's rest pose.
+    For a camera, frame[cam].look_at(position, target) sets an absolute view instead.
     Add the finished clip with scene.add(clip).
     """
     def __init__(self, name, duration=1, loop=False, control=None, extras=None):
@@ -105,6 +117,7 @@ class Animation:
 
 class Node(_Pose):
     """A mesh or group in its parent's coordinates. Chain move, rotate, scale or transform."""
+    look_at = _Pose.look_at
     move = _Pose.move
     rotate = _Pose.rotate
     scale = _Pose.scale
@@ -172,7 +185,7 @@ class Scene:
             raise ValueError('expected 0 < fov < 180')
         node = self.group(name)
         node.camera = fov
-        return _aim(node, np.subtract(target, position)).move(*position)
+        return node.look_at(position, target)
 
     def light(self, kind, position=(0, 0, 0), direction=(0, 0, -1),
               intensity=1, color='#ffffff', name=None):

@@ -101,3 +101,20 @@ def test_invalid():
     scene.add(clip)
     with pytest.raises(ValueError, match='outside'):
         scene.glb()
+
+
+def test_look_at_overrides_rest_pose():
+    scene = Scene()
+    camera = scene.camera((8, 9, 10), (2, 3, 1))
+    clip = scene.add(Animation('camera'))
+    clip.at(0)[camera].look_at((3, -7, 5), (3, 0, 5))
+    clip.at(1)[camera].look_at((3, 0, 25), (3, 0, 5))
+    doc, read = unpack(scene.glb())
+    assert doc['nodes'][1]['translation'] == [8, 9, 10]
+    anim = doc['animations'][0]
+    tracks = {ch['target']['path']: read(anim['samplers'][ch['sampler']]['output'])
+              for ch in anim['channels']}
+    assert np.allclose(tracks['translation'], [[3, -7, 5], [3, 0, 25]])
+    assert np.allclose(tracks['rotation'], [[.5**.5, 0, 0, .5**.5], [0, 0, 0, 1]])
+    with pytest.raises(ValueError, match='zero view direction'):
+        clip.at(1)[camera].look_at((0, 0, 0))
