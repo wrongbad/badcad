@@ -20,7 +20,7 @@ sys.path.insert(0, ROOT)
 from badcad.names import Surfaces
 
 BODY = (.93, .78, .22)
-ACCENT = (.16, .50, .92)    # faces that a fillet or chamfer made, in docs/fillets.md
+ACCENT = (.16, .50, .92)    # faces that a fillet or chamfer made
 EDGE = (.93, .10, .32)      # edges that a query found
 LINE = (.17, .15, .10)
 
@@ -33,7 +33,8 @@ VIEWS = {
     'booleans': (1000, 330, [('a + b', {}), ('a & b', {}), ('a - b', {})]),
     'sweeps':   (1000, 300, [('twist', dict(tilt=25)), ('hook', dict(turn=-20, tilt=45)), ('duct', dict(tilt=25)), ('spring', dict(tilt=20))]),
     'bolt':     (640, 420, [('_', dict(turn=30, tilt=20))]),
-    'txt':      (640, 420, [('_', dict(turn=-12, tilt=62))]),
+    'gear_cam': (1000, 410, [('gear', dict(tilt=42, accent=ACCENT)),
+                             ('cam', dict(turn=30, tilt=32, accent=ACCENT))]),
     'foot':     (640, 420, [('part', dict(edges='foot'))]),
     'follows':  (1000, 340, [('a', dict(edges='foot_a')), ('b', dict(edges='foot_b')), ('c', dict(edges='foot_a'))]),
     'queries':  (1000, 240, [('bracket', dict(edges=q, turn=152, tilt=38)) for q in ('uprights', 'inner', 'outline')]),

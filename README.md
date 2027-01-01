@@ -127,13 +127,21 @@ bolt.align(x=0, y=0, z=0).rotate(x=-60)
 
 ![bolt](img/bolt.png)
 
+to break the sharp edges of an extrusion, pick both ends. this bevels the bore too, and leaves the
+edges running up the teeth sharp
+
 ```py
-t = text('yo', font='monospace')
-yo = t.offset(1, 'round').extrude(2) - t.extrude(2)
-yo.chamfer(yo.faces.top & yo.faces.side, 0.4)
+tooth = polygon([(13, -2), (18, -1), (18, 1), (13, 2)])
+teeth = union([tooth.rotate(a) for a in range(0, 360, 30)])
+gear  = (circle(r=15) + teeth - circle(r=5)).extrude(6)
+gear  = gear.chamfer(gear.faces.top | gear.faces.bottom, 0.4)
+
+lobe = hull2d(circle(r=12), circle(r=5).move(17, 0))
+cam  = (lobe - circle(r=4)).extrude(9)
+cam  = cam.chamfer(cam.faces.top | cam.faces.bottom, 0.5)
 ```
 
-![text](img/txt.png)
+![both rims of a simple gear and cam, including their bores, chamfered in blue](img/gear_cam.png)
 
 # faces and edges
 
@@ -249,6 +257,8 @@ round an inside corner, as at the rim of a pocket, it keeps that distance too. `
 meet, for crisp corners. the sharper the corner, the further out that is, and with `miter_limit=2` those under 60° stay round
 
 ```py
+t     = text('yo', font='monospace')
+yo    = t.offset(1, 'round').extrude(2) - t.extrude(2)
 soft  = yo.chamfer(yo.faces.top & yo.faces.side, 0.4)
 
 sharp = t.offset(1, 'miter').extrude(2) - t.extrude(2)
