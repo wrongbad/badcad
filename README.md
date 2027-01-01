@@ -22,9 +22,12 @@ from badcad import *
 
 base  = square(80, 44, center=True).extrude(8)
 base  = base.fillet(base.faces.side.sharp(), 6)
-base  = base.chamfer(base.faces.top | base.faces.bottom, 0.25)
+base  = base.chamfer(base.faces.top | base.faces.bottom, 0.5)
 
-wall  = (square(40, 32) + circle(d=40).move(20, 32)).extrude(12).rotate(x=90).align(x=0, ymax=22, zmin=0)
+wall  = (square(40, 32) + circle(d=40).move(20, 32)).extrude(12)
+wall  = wall.chamfer(wall.faces.top | wall.faces.bottom, 0.5)
+wall  = wall.rotate(x=90).align(x=0, ymax=22, zmin=0)
+
 boss  = cylinder(d=26, h=18).rotate(x=90).move(0, 22, 32)
 bore  = cylinder(d=14, h=60, center=True).rotate(x=90).move(z=32)
 screw = cylinder(d=6, h=20)
