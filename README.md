@@ -8,6 +8,13 @@ two engines under one api: fast meshes for 3d prints, or exact curves and STEP f
 
 [API reference](#api-reference): `python -m badcad.docs --short`
 
+[![a practice organ with its bench, pedalboard and keyboard rack, coming apart into its parts and back together](https://raw.githubusercontent.com/wrongbad/organ-console/main/docs/images/overview.webp)](https://github.com/wrongbad/organ-console)
+
+**[organ-console](https://github.com/wrongbad/organ-console)** is a whole practice organ in badcad: 660 bodies, 32 moving
+pedals, 1,345 lines of python for the parts and assembly. [more about it](#a-whole-project)
+
+# quick look
+
 ![a bearing bracket with fillets and chamfers](img/hero.png)
 
 ```py
@@ -300,6 +307,32 @@ Solid(x 0..40, y 0..30, z 0..20, volume 10382.3, 2572 triangles)
 Solid(x 0..40, y 0..30, z 0..20, volume 10319.6, 2576 triangles)
 ```
 
+# a whole project
+
+[organ-console](https://github.com/wrongbad/organ-console) is a 32-note pedalboard, a bench and a rack for two keyboards, with
+lumber, 3d printed parts, electronics and every screw in place. one python model gives
+
+- the [print plates](https://github.com/wrongbad/organ-console/tree/main/prints) as 3MF, and the [whole assembly](https://github.com/wrongbad/organ-console/blob/main/cad/organ.3mf)
+- a STEP file of the same design, from the `opencascade` engine
+- the pictures and animations in the [build guide](https://github.com/wrongbad/organ-console#build-one)
+- a check that nothing collides, with any two pedals anywhere in their travel, and that every screw has enough to bite into
+
+the check is [196 lines of python](https://github.com/wrongbad/organ-console/blob/main/organ/checks.py) on top of `a & b`,
+`volume()` and `min_gap()`. it answers in text, so an agent can change a part, run it, and read what broke:
+
+    $ python -m organ.checks
+    Parts: 123 different ones, 123 with no skins
+    Standing still: 660 bodies, 2146 pairs near each other
+      342 of 342 screw grips hold. The shortest is small_screws[5], with 4.8 mm of thread in toe_cap_4[0]
+    Moving: 32 pedals, 1352 pairs, 5498 positions
+      Most that a pedal squeezes a felt: g3[0] into heel_felts[19], 0.10 mm
+      Closest two pedals, at any two angles: d3[0] and ds3[0], 4.30 mm
+      Between the positions, parts can meet no more than 0.01 mm deeper than this shows
+    PASS
+
+the design is complete, but the organ hasn't been fully built and played yet. to see how it is put together, start with
+[assembly.py](https://github.com/wrongbad/organ-console/blob/main/organ/assembly.py)
+
 # tests
 
 from a checkout:
@@ -318,4 +351,4 @@ tests for optional features skip when their dependencies are missing. install `.
 - [opencascade](https://dev.opencascade.org), by way of [OCP](https://github.com/CadQuery/OCP) - exact shapes and STEP files
 - [pythreejs](https://github.com/jupyter-widgets/pythreejs) - jupyter 3d previews
 
-every snippet here is run, and every image drawn from it, by `python docs/render.py`
+every python snippet here is run, and every image in `img/` drawn from it, by `python docs/render.py`
