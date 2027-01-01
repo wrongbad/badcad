@@ -78,4 +78,11 @@ with a cubic Hermite height instead of solving a global Laplacian system.
 Each spoke starts with zero slope at the center and ends in the supplied
 tangent plane. This requires a single-valued radial projection. It does
 not solve arbitrary loops or guarantee curvature continuity. Two-edge
-gap and miter unification remains future work.
+gap handling remains future work.
+
+For two selected edges of a convex orthogonal trihedron, the cylinders
+are reflections across the bisector. Sample one profile, set its two
+in-plane offsets equal and give its indices to both sweeps in opposite
+order. A single sweep ends on the third face. Follow the contact chains
+to triangulate the retained planar faces, including these end profiles.
+Separating bends still use the existing rolling construction.

@@ -1,6 +1,6 @@
-"""Direct sweeps on fully selected orthogonal meshes with saddle vertices."""
+"""Direct sweeps on orthogonal meshes."""
 import numpy as np
-from manifold3d import Error
+from manifold3d import Error, triangulate
 
 from . import names
 from .fillets import _solid, _shape, ROUND, FilletError
@@ -26,11 +26,70 @@ def octant(loop, normals, center, r, k, verts, tris):
                 tris.append((grid[i-1,j], v, grid[i-1,j+1]))
 
 
+def partial(net, sectors, directions, angles, r, verts, ends):
+    """Contacts on the three faces of a convex corner with zero to two sweeps."""
+    p = net.P[net.start[sectors[0][0]]]
+    selected = [net.chosen[h] for h, _, _ in sectors]
+    if not any(selected):
+        verts.append(p)
+        return [[len(verts)-1]]*3
+    i = next(j for j in range(3) if selected[j] and not selected[j-1])
+    a, b, c = np.roll(directions, -i, axis=0)
+    t = np.r_[angles, np.pi/2]
+    # The second cylinder is a reflection of the first across the
+    # bisector. Their common profile has equal offsets along both edges.
+    if sum(selected) == 2: b = b+a
+    ids = np.arange(len(verts), len(verts)+len(t))
+    verts.extend(p+r*((1-np.cos(t[:,None]))*b + (1-np.sin(t[:,None]))*c))
+    ends[sectors[i][0]] = ids
+    if sum(selected) == 2:
+        ends[sectors[(i+1)%3][0]] = ids[::-1]
+        cap = [ids[0]]
+    else:
+        cap = ids
+    contacts = [[ids[-1]], cap, [ids[0]]]
+    return contacts[-i:] + contacts[:-i]
+
+
+def planar_faces(net, contacts, V, r):
+    """Follow the shrunken border of each plane through its corner profiles."""
+    after = {net.twin[j]: h for h, (_, j) in contacts.items()}
+    loops = {}
+    seen = set()
+    for start in contacts:
+        if start in seen: continue
+        h, loop = start, []
+        f = net.facet[h//3]
+        while h not in seen:
+            if net.facet[h//3] != f: return None
+            seen.add(h)
+            loop.extend(contacts[h][0])
+            h = after[h]
+        if h != start: return None
+        loops.setdefault(f, []).append(loop)
+    faces, parent = [], []
+    for f, borders in loops.items():
+        n = net.normal[f]
+        x = np.cross(n, np.eye(3)[abs(n).argmin()])
+        x /= np.linalg.norm(x)
+        axes = np.array([x, np.cross(n,x)]).T
+        t = triangulate([V[b] @ axes for b in borders], ROUND*r, False)
+        tri = np.concatenate(borders)[t]
+        faces.extend(tri)
+        parent.extend([np.flatnonzero(net.facet == f)[0]]*len(t))
+    return np.array(faces), np.array(parent)
+
+
 def stitch(part, net, job):
     from .patch import saddle
     k, r = job.k, job.r
+    if not np.array_equal(net.wall, net.crease): return None
+    # Both ends of even an unselected edge may retreat by one radius.
+    edges = np.flatnonzero(net.wall)
+    lengths = np.linalg.norm(net.P[net.end[edges]] - net.P[net.start[edges]], axis=1)
+    if np.any(lengths <= (2+ROUND)*r): return None
     verts, tris, ends = [], [], {}
-    faces = np.full_like(net.T, -1)
+    contacts = {}
     angles = np.arange(k)*np.pi/(2*k)
     for v in net.at:
         walls = net.walls_at(v)
@@ -44,6 +103,13 @@ def stitch(part, net, job):
         elif np.any(signs == np.roll(signs, 1)): return None
         # A radius of setback along each incident edge leaves exactly one
         # contact per sector, shared by both adjacent quarter circles.
+        if not all(net.chosen[h] for h in walls):
+            if len(walls) != 3 or signs[0] != 1: return None
+            if np.max(abs(directions @ directions.T - np.eye(3))) > ROUND: return None
+            profiles = partial(net, sectors, directions, angles, r, verts, ends)
+            for (h, _, j), profile in zip(sectors, profiles):
+                contacts[h] = profile, j
+            continue
         p = net.P[v]
         loop = np.arange(len(verts), len(verts)+k*len(walls))
         ns = []
@@ -51,14 +117,14 @@ def stitch(part, net, job):
             a, b = normals[i-1], normals[i]
             if np.max(abs(net.n[rows]-b)) > ROUND or abs(a@b) > ROUND: return None
             center = directions[i] - signs[i]*(a+b)
-            if np.linalg.norm(center + signs[i]*b - directions[i] - directions[(i+1)%len(walls)]) > ROUND:
+            if np.linalg.norm(signs[i]*a + directions[(i+1)%len(walls)]) > ROUND:
                 return None
             arc = np.cos(angles[:,None])*a + np.sin(angles[:,None])*b
             ns.extend(arc)
             verts.extend(p+r*(center+signs[i]*arc))
             ids = loop[(i*k+np.arange(k+1)) % len(loop)]
             ends[h] = ids
-            for t in rows: faces[t, net.T[t] == v] = ids[-1]
+            contacts[h] = [ids[-1]], sectors[i][2]
         if len(walls) == 3:
             octant(loop, np.array(ns), p+r*center, r*signs[0], k, verts, tris)
         else:
@@ -69,16 +135,16 @@ def stitch(part, net, job):
     for h, row in ends.items():
         other = net.twin[h]
         if other < h: continue
-        if np.linalg.norm(net.P[net.end[h]]-net.P[net.start[h]]) <= (2+ROUND)*r:
-            raise FilletError('overlapping fillet setbacks at a saddle junction')
         far = ends[other][::-1]
         for a,b,c,d in zip(row,row[1:],far,far[1:]):
             tris.extend([(b,a,c), (b,c,d)])
-    if (faces < 0).any(): return None
     V = np.array(verts)
+    result = planar_faces(net, contacts, V, r)
+    if result is None: return None
+    faces, parent = result
     a,b,c = V[faces].transpose(1,0,2)
-    if np.any(np.sum(np.cross(b-a,c-a)*net.n, axis=1) <= 0): return None
-    m, table = names.stitched(net.s, part.names, V, np.vstack((faces,tris)), np.arange(len(faces)), job.kind)
+    if np.any(np.sum(np.cross(b-a,c-a)*net.n[parent], axis=1) <= 0): return None
+    m, table = names.stitched(net.s, part.names, V, np.vstack((faces,tris)), parent, job.kind)
     if m.status() != Error.NoError or _shape(m) != _shape(part.manifold):
-        raise FilletError('invalid mesh after joining saddle fillets')
+        raise FilletError('invalid mesh after joining fillet profiles')
     return _solid(m, table)
