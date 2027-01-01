@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "badcad"
-version = "0.2.0"
+version = "0.2.1"
 description = "Pythonic CSG CAD with live Jupyter previews. API: python -m badcad.docs --short"
 readme = "README.md"
 license = "MIT"
