@@ -108,17 +108,20 @@ def seam(net, job, runs):
         if job.rest_on(sides, c, start['tan'], c) is not None: break
     else: raise _Stop
     path = trace(job, sides, start)
+    # Keep the interior of each arc on its ball. Moving an entire arc when
+    # its endpoint doubles back can sweep the strip through the old solid.
+    for x in path: x['arc'] = job.arc(x)
     for side, key in enumerate('ab'):
-        trim_rim(path, sides[side], side, key, job)
+        trim_rim(path, sides[side], side, key)
+    for x in path: x['arc'][[0, -1]] = [x['a'], x['b']]
     return path
 
 
-def trim_rim(path, surface, side, key, job):
+def trim_rim(path, surface, side, key):
     """Snap changes of support to the exact crease, then remove backtracking.
 
     As the ball swivels on an edge its contact can come back over points
     already visited. Use one vertex for a pivot instead of overlapping rims.
-    Leave large excursions to the general algorithm.
     """
     for x in path:
         distances = surface.planes(x[key])
@@ -136,7 +139,6 @@ def trim_rim(path, surface, side, key, job):
         for x in block:
             t = np.clip((x[key]-a) @ d / max(d @ d, 1e-300), t, 1.)
             x[key] = a + t*d
-            check(np.linalg.norm(x[key]-x['c']) <= job.r + min(.02*job.r, 2*job.step**2/job.r))
 
 
 def stitch(part, net, job, path):
@@ -148,7 +150,7 @@ def stitch(part, net, job, path):
         verts.append(p)
         return i
 
-    rows = np.array([[vertex(p) for p in job.arc(s)] for s in path])
+    rows = np.array([[vertex(p) for p in s['arc']] for s in path])
     rims, cuts = [], set()
     for side, col in enumerate((0, -1)):
         # Where the ball pivots about a vertex, many slices share one endpoint.
@@ -251,7 +253,7 @@ def strip_mesh(V, rows, path, job):
     # Leave straight spans intact. If the boundary still doubles back,
     # widen the patch before trying again.
     short = np.linalg.norm(np.ptp(V[strip], axis=1), axis=1) < 5*job.step
-    for _ in range(2):
+    for _ in range(4):
         for _ in range(3):
             bad |= np.isin(strip, np.unique(strip[bad])).any(axis=1) & short
         try:
