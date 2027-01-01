@@ -22,7 +22,6 @@ from badcad.names import Surfaces
 BODY = (.93, .78, .22)
 ACCENT = (.16, .50, .92)    # faces that a fillet or chamfer made
 EDGE = (.93, .10, .32)      # edges that a query found
-LINE = (.17, .15, .10)
 
 # What to draw for each image: its width and height, and a row of (expression, choices).
 # _ is the value of the block's last line, as in jupyter
@@ -50,13 +49,13 @@ VIEWS = {
 TILE = 500, 400
 TILES = {
     'one': {}, 'two': {}, 'three': {}, 'all': {}, 
-    'inside': dict(turn=135, tilt=30), 'block': {}, 'radii': dict(crease=15),
+    'inside': dict(turn=135, tilt=30), 'block': {}, 'radii': {},
     'cavity': dict(turn=20, tilt=25), 'pyramid': dict(tilt=35),
     'post': dict(tilt=22), 'dome': dict(tilt=18), 'hole': dict(turn=-20, tilt=32),
     'balls': dict(turn=-12, tilt=25), 'bulb': dict(turn=30, tilt=20, at=(4, 0, 0), span=36), 
     **{k: dict(turn=30, tilt=20, at=(7, 0, 0), span=42) for k in ('cone', 'pipe12', 'pipe19', 'pipe20', 'chamferpipes')},
     'bean': {}, 'beanhole': dict(tilt=45), 'lean': {}, 'drop': dict(turn=40, tilt=35), 'snake': dict(tilt=40), 
-    'crumpled': dict(turn=30, tilt=20, at=(7, 0, 0), span=42, crease=80),
+    'crumpled': dict(turn=30, tilt=20, at=(7, 0, 0), span=42),
     'sharp30': dict(tilt=35), 'sharp50': dict(tilt=35), 'chamferbox': {}, 'chamferpyramid': dict(tilt=35),
     'uneven': {}, 'skirt': dict(tilt=22), 'widetop': {},
 }
@@ -65,7 +64,7 @@ TILES = {
 # drawing. A z-buffer finds the triangle that each pixel sees, and then all pixels are shaded at once
 
 SUPER = 3       # pixels are averaged from this many in each direction
-CREASE = 35     # bends of more degrees than this are drawn as edges, unless a view says otherwise
+CREASE = 35     # maximum angle in degrees for smoothing normals on a surface
 
 def unit(v):
     return v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1e-12)
@@ -92,7 +91,7 @@ def corner_normals(s):
     return np.where(size > 1e-12, total / np.maximum(size, 1e-12), flat).reshape(-1, 3, 3)
 
 
-def draw(solid, width, height, turn=-35, tilt=28, edges=None, span=None, at=None, crease=CREASE, margin=.04, color=BODY, accent=BODY):
+def draw(solid, width, height, turn=-35, tilt=28, edges=None, span=None, at=None, margin=.04, color=BODY, accent=BODY):
     """(height, width, 4) picture with a transparent background, from 0 to 1"""
     s = Surfaces(solid.manifold, solid.names)
     W, H = width * SUPER, height * SUPER
@@ -145,8 +144,6 @@ def draw(solid, width, height, turn=-35, tilt=28, edges=None, span=None, at=None
     w = (w / w.sum(1, keepdims=True))[..., None]
     normal = unit((corner_normals(s)[t] * w).sum(1)) @ view.T
     place = (cam[s.tris[t]] * w).sum(1)
-    faces, height_ = np.zeros((H, W, 3)), np.full((H, W), -np.inf)
-    faces[ys, xs], height_[ys, xs] = normal, place[:, 2]
 
     # Light
     made = np.array([p[-2] in ('fillet', 'chamfer') for p in s.paths])[s.surface]
@@ -161,45 +158,29 @@ def draw(solid, width, height, turn=-35, tilt=28, edges=None, span=None, at=None
     image = np.zeros((H, W, 4))
     image[ys, xs, :3], image[ys, xs, 3] = np.clip(rgb, 0, 1) ** (1 / 1.25), 1
 
-    # Lines, where they are not behind something
-    reach = depth.copy()   # the farthest thing within 2 pixels
-    for axis in (0, 1):
-        for step in (-2, -1, 1, 2): reach = np.minimum(reach, np.roll(depth, step, axis))
-    def line(p, q, color, thick, lift, always=False):
-        n = np.maximum(np.ceil(np.linalg.norm(pixel(project(p)[1]) - pixel(project(q)[1]), axis=1) * 1.5), 1).astype(int)
-        i = np.repeat(np.arange(len(p)), n + 1)
-        f = (np.arange(len(i)) - np.repeat(np.cumsum(n + 1) - n - 1, n + 1)) / n[i]
-        c, on = project(p[i] + (q[i] - p[i]) * f[:, None])
-        c[:, 2] += lift * size
-        on, z = pixel(on), near(c)
-        x, y = np.clip(on.astype(int), 0, (W - 1, H - 1)).T
-        show = z >= reach[y, x]
-        if not always:   # nor where the surface looks smooth, as where two pieces of a fillet meet
-            along = (pixel(project(q)[1]) - pixel(project(p)[1]))[i]
-            side = 1.4 * SUPER * unit(along[:, ::-1] * (-1, 1))
-            (x0, y0), (x1, y1) = (np.clip((on + d).astype(int), 0, (W - 1, H - 1)).T for d in (-side, side))
-            with np.errstate(invalid='ignore'):
-                level = abs(height_[y0, x0] - height_[y1, x1]) < .03 * size
-            show &= ~(level & ((faces[y0, x0] * faces[y1, x1]).sum(1) > np.cos(np.radians(crease / 2))))
-        on = on[show]
-        r = thick * SUPER / 2
-        k = np.arange(-int(r + 1), int(r + 2))
-        for dx in k:
-            for dy in k:
-                at = np.floor(on).astype(int) + (dx, dy)
-                ok = (np.linalg.norm(at + .5 - on, axis=1) <= r) & (at >= 0).all(1) & (at < (W, H)).all(1)
-                image[at[ok, 1], at[ok, 0]] = (*color, 1)
-    start, end, _, left, right, ok = s.half_edges
-    n = s.normals
-    toward = ((np.array((0, 0, far)) @ view + middle - s.verts[s.tris[:, 0]]) * n).sum(1) > 0
-    bend = (n[left] * n[right]).sum(1) < np.cos(np.radians(crease))
-    outline = toward[left] != toward[right]
-    real = n.any(1) & ~np.array([p[-2:] == ('threads', 'side') for p in s.paths])[s.surface]   # too fine for lines
-    pick = ok & (start < end) & (bend & (toward[left] | toward[right]) | outline) & real[left] & real[right]
-    line(s.verts[start[pick]], s.verts[end[pick]], LINE, 1.1, .002)
+    # Only mark edges explicitly selected by a query.
     if edges is not None:
+        reach = depth.copy()   # the farthest thing within 2 pixels
+        for axis in (0, 1):
+            for step in (-2, -1, 1, 2): reach = np.minimum(reach, np.roll(depth, step, axis))
         for path in solid.edges(edges):
-            line(*path.segments(), EDGE, 4.5, .012, always=True)
+            p, q = path.segments()
+            n = np.maximum(np.ceil(np.linalg.norm(pixel(project(p)[1]) - pixel(project(q)[1]), axis=1) * 1.5), 1).astype(int)
+            i = np.repeat(np.arange(len(p)), n + 1)
+            f = (np.arange(len(i)) - np.repeat(np.cumsum(n + 1) - n - 1, n + 1)) / n[i]
+            c, on = project(p[i] + (q[i] - p[i]) * f[:, None])
+            c[:, 2] += .012 * size
+            on, z = pixel(on), near(c)
+            x, y = np.clip(on.astype(int), 0, (W - 1, H - 1)).T
+            show = z >= reach[y, x]
+            on = on[show]
+            r = 4.5 * SUPER / 2
+            k = np.arange(-int(r + 1), int(r + 2))
+            for dx in k:
+                for dy in k:
+                    at = np.floor(on).astype(int) + (dx, dy)
+                    ok = (np.linalg.norm(at + .5 - on, axis=1) <= r) & (at >= 0).all(1) & (at < (W, H)).all(1)
+                    image[at[ok, 1], at[ok, 0]] = (*EDGE, 1)
 
     # Average, with colours weighted by how solid they are
     image[..., :3] *= image[..., 3:]
