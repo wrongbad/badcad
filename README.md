@@ -7,8 +7,6 @@ the cleanest and most pythonic cad sdk - objects and their parts are just values
 - **edges by name:** `plate.faces.top & boss.faces.side` is where the boss meets the plate, even after you move or resize it
 - **[two engines](#two-engines):** manifold for fast previews and collision checks, opencascade for exact curves and .step files
 
-[api reference](#api-reference): `python -m badcad.docs --short`
-
 **example prompt for an agent**
 
 > using github.com/wrongbad/badcad, make me a working cutaway model of a four-cylinder car engine so i can see how everything works together. make it look like a real manufactured engine, with realistic materials, fasteners, fillets, and subtle chamfers on machined edges.
@@ -125,15 +123,6 @@ spring = sweep(circle(d=2.5), helix)
 
 ![extrude, revolve, loft and sweep](img/sweeps.png)
 
-```py
-head = circle(r=5, fn=6).offset(1, 'round').extrude(4)
-head = head.chamfer(head.faces.top | head.faces.bottom, 0.25)
-bolt = threads(d=8, h=16, pitch=1) + head.move(0, 0, 15)
-bolt.align(x=0, y=0, z=0).rotate(x=-60)
-```
-
-![bolt](img/bolt.png)
-
 to break the sharp edges of an extrusion, pick both ends. this bevels the bore too, and leaves the
 edges running up the teeth sharp
 
@@ -146,9 +135,13 @@ gear  = gear.chamfer(gear.faces.top | gear.faces.bottom, 0.4)
 lobe = hull2d(circle(r=12), circle(r=5).move(17, 0))
 cam  = (lobe - circle(r=4)).extrude(9)
 cam  = cam.chamfer(cam.faces.top | cam.faces.bottom, 0.5)
+
+head = circle(r=5, fn=6).offset(1, 'round').extrude(4)
+head = head.chamfer(head.faces.top | head.faces.bottom, 0.25)
+bolt = threads(d=8, h=16, pitch=1) + head.move(0, 0, 15)
 ```
 
-![both rims of a simple gear and cam, including their bores, chamfered in blue](img/gear_cam.png)
+![a gear, a cam and the head of a bolt, with the chamfers on both ends in blue](img/gear_cam_bolt.png)
 
 # faces and edges
 
@@ -265,6 +258,8 @@ scene.glb('crank.glb')
 
 each frame starts from the rest pose, and a group turns around its own origin. `f.t` runs from 0 to 1, and `f.time` is in seconds.
 the .glb holds named clips, and your viewer decides how to play and light them. more in `python -m badcad.docs Scene Animation`
+
+tip: between distant keyframes, keep the transforms in the same order, and add frames along curved paths
 
 # write, inspect, fix
 

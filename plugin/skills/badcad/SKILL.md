@@ -49,7 +49,8 @@ part = part.chamfer(f.bottom & hole.faces.side, 0.8)
 ```
 
 Pick edges by the faces that meet there, as above, not by coordinates. Edges that share a corner go
-into one `fillet` or `chamfer` call. A `NameNotFound` error lists the names that exist.
+into one `fillet` or `chamfer` call. Chamfer both ends of extrusions unless told otherwise:
+`plate.chamfer(plate.faces.top | plate.faces.bottom, 0.5)`. A `NameNotFound` error lists the names that exist.
 
 ## Asserts can check for errors
 
