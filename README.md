@@ -120,7 +120,7 @@ spring = sweep(circle(d=2.5), helix)
 
 ```py
 head = circle(r=5, fn=6).offset(1, 'round').extrude(4)
-head = head.chamfer(head.faces.top | head.faces.bottom, 0.8)
+head = head.chamfer(head.faces.top | head.faces.bottom, 0.25)
 bolt = threads(d=8, h=16, pitch=1) + head.move(0, 0, 15)
 bolt.align(x=0, y=0, z=0).rotate(x=-60)
 ```
