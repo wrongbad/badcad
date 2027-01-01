@@ -42,11 +42,11 @@ you point at an edge by what it is: `base.faces.top & wall.faces` is where the t
 
 ```bash
 # everything (jupyter previews, text, svg, png)
-pip install "badcad[all] @ git+https://github.com/wrongbad/badcad.git"
+pip install "badcad[all]"
 # only numpy and manifold3d, enough for plain scripts
-pip install git+https://github.com/wrongbad/badcad.git
+pip install badcad
 # with the opencascade engine, for exact shapes and STEP files
-pip install "badcad[opencascade] @ git+https://github.com/wrongbad/badcad.git"
+pip install "badcad[opencascade]"
 ```
 
 in jupyter, a solid on the last line of a cell is a 3d preview that you can turn
