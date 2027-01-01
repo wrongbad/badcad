@@ -35,14 +35,8 @@ VIEWS = {
     'gear_cam': (1000, 410, [('gear', dict(tilt=42, accent=ACCENT)),
                              ('cam', dict(turn=30, tilt=32, accent=ACCENT))]),
     'foot':     (640, 420, [('part', dict(edges='foot'))]),
-    'follows':  (1000, 340, [('a', dict(edges='foot_a')), ('b', dict(edges='foot_b')), ('c', dict(edges='foot_a'))]),
     'queries':  (1000, 240, [('bracket', dict(edges=q, turn=152, tilt=38)) for q in ('uprights', 'inner', 'outline')]),
-    'fillets':  (640, 420, [('_', {})]),
-    'corners':  (1000, 380, [('soft', {}), ('three', {})]),
-    'pipes':    (640, 460, [('_', dict(turn=28, tilt=22))]),
-    'chamfers': (640, 420, [('_', {})]),
     'miter':    (1000, 340, [('soft', dict(turn=-12, tilt=62)), ('sharp', dict(turn=-12, tilt=62))]),
-    'sizes':    (1000, 260, [('ramp', {}), ('bevel', {}), ('mixed', {})]),
 }
 
 # The tiles in docs/fillets.md

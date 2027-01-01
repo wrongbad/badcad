@@ -132,12 +132,32 @@ post = cylinder(d=20, h=16, fn=8)
 | ![box](../img/fillets/chamferbox.png) | ![pipes](../img/fillets/chamferpipes.png) | ![pyramid](../img/fillets/chamferpyramid.png) |
 | `box.chamfer(f.sharp(), 4)` | `(pipe + b20).chamfer(pipe.faces & b20.faces, 4)` | `pyramid.chamfer(pyramid.faces.sharp(), 2)` |
 
-with `@`, each side of an edge can have its own size
+a chamfer cuts back by the same distance on both faces, whatever their angle. with `@`, each side can have its own size:
+`f.top @ 12` is 12 across the top, measured from its edges
 
 | one edge | foot of a post | all edges, but more on the top |
 |---|---|---|
 | ![two sizes](../img/fillets/uneven.png) | ![skirt](../img/fillets/skirt.png) | ![wide top](../img/fillets/widetop.png) |
 | `box.chamfer(f.top @ 12 & f.front @ 5)` | `stand.chamfer(foot @ 4 & stand.faces.cube.top @ 8)` | `box.chamfer(f.sharp() @ 2 \| f.top @ 6)` |
+
+| | |
+|---|---|
+| `faces @ 5` | the edges round them, with 5 on the side of these faces |
+| `edges @ 5` | 5 on both sides |
+| `a & b` | only the edges in both |
+| `a \| b` | the edges in either |
+| `chamfer(query, 3)` | 3 for all sides that have no size |
+
+if `a` and `b` both have a size for the same side, `b` counts. a side without one takes that of the other side. sums need
+brackets, `f.top @ (r/2)`, and without them you get an error
+
+`fillet` takes the same queries, but a round edge with two sizes would be elliptic, and that is not implemented
+
+### corners
+
+round an inside corner, as at the rim of a pocket, a chamfer keeps its distance too, so the flat turns as a cone.
+`join_type='miter'` runs the flats on until they meet, for crisp corners. the sharper the corner, the further out that is, and
+with `miter_limit=2` those under 60° stay round. the [readme](../README.md#fillets-and-chamfers) shows both on the same letters
 
 ## limits
 
