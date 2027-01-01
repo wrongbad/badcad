@@ -1,10 +1,10 @@
 """Roll round a closed inside seam, cutting the two contact curves into the mesh."""
 import itertools
 import numpy as np
-from manifold3d import triangulate
+from manifold3d import Error, triangulate
 
 from . import names
-from .fillets import _nearest, _groups, _unit, _solid, ROUND
+from .fillets import _nearest, _groups, _unit, _solid, ROUND, FINE
 
 
 class _Stop(Exception):
@@ -44,10 +44,9 @@ class Side:
         return np.min(-self.planes(q)[ahead]/speed[ahead], initial=np.inf)
 
 
-def trace(job, sides, start):
+def trace(job, sides, start, step):
     """Follow the intersection of the two offsets, one radius from either side."""
-    r, step = job.r, job.step
-    eps = ROUND*r
+    r, eps = job.r, ROUND*job.r
 
     def at(p, t):
         found = job.rest_on(sides, p, t, p)
@@ -91,7 +90,7 @@ def trace(job, sides, start):
     raise _Stop
 
 
-def seam(net, job, runs):
+def seam(net, job, runs, step):
     free = np.flatnonzero(~net.chosen)
     groups = _groups(len(net.T), free//3, net.twin[free]//3)
     ids = np.unique(groups)
@@ -107,7 +106,7 @@ def seam(net, job, runs):
         c = start['c']
         if job.rest_on(sides, c, start['tan'], c) is not None: break
     else: raise _Stop
-    path = trace(job, sides, start)
+    path = trace(job, sides, start, step)
     # Keep the interior of each arc on its ball. Moving an entire arc when
     # its endpoint doubles back can sweep the strip through the old solid.
     for x in path: x['arc'] = job.arc(x)
@@ -316,7 +315,14 @@ def patch(loop, p, n):
 
 
 def roll(part, net, job, runs):
-    try:
-        return stitch(part, net, job, seam(net, job, runs))
-    except _Stop:
-        return None
+    """An inside fillet may only add material. A chord across a tight bend
+    can cut into a wall. If so, halve the estimated chord error and try once more.
+    """
+    for step in (job.step, job.step/np.sqrt(2)):
+        try:
+            new = stitch(part, net, job, seam(net, job, runs, step))
+        except _Stop:
+            break
+        lost = part.manifold - new.manifold
+        if lost.status() == Error.NoError and abs(lost.volume()) < FINE*job.r**3: return new
+    return None
