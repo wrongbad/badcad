@@ -378,6 +378,16 @@ def test_an_oversized_radius_is_an_error():
     with pytest.raises(FilletError, match='nothing is left'): box.chamfer(box.faces.top, 50)
     for r in (5, 19.9, 20): assert np.isclose(box.fillet(box.faces.top, r).bounding_box()[5], 25)
 
+@pytest.mark.parametrize('wide, turn, lean, fits, most', [(14, 0, 0, 2, 2.49), (13, 30, 25, 1, 1.55)])
+def test_a_wall_thinner_than_the_ball(wide, turn, lean, fits, most):
+    """It slipped over to the edge on the other side of the wall and came home along that one, which cut the rod in two"""
+    rod = cylinder(d=24, h=44, center=True).rotate(x=90)
+    hole = cube(wide, wide, 60, center=True).rotate(z=turn).rotate(y=lean)
+    part, mouths = rod - hole, rod.faces.side & hole.faces
+    new = part.fillet(mouths, fits)
+    assert sum(x.volume() > 1e-3 for x in new.manifold.decompose()) == 1
+    with pytest.raises(FilletError, match=f'too thin for a ball.*largest radius that fits there is about {most}'): part.fillet(mouths, 2.5)
+
 def test_fillets_that_just_touch():
     for box in cube(40, 30, 20), cube(30, 20, 20):
         for fn in (16, 32, 64): rounded(box, box.faces.sharp(), 10, fn=fn)

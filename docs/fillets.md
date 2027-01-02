@@ -232,7 +232,8 @@ with `miter_limit=2` those under 60° stay round. the [readme](../README.md#fill
 - where edges meet at very sharp angles, more so with outside and inside edges at one corner, you may get a `FilletError`. a
   smaller `r` can help
 - at an uneven corner a chamfer can leave a small point between its flats, where a saw would have taken it off
-- `manifold` does not check how thick a wall is. where a round wall is a lot thinner than the ball, `r` can cut through it
+- where the ball is larger than a wall is thick, it can't pass, and you get a `FilletError`. for a long wall, `r`
+  can be up to half of its thickness
 - strongly crumpled meshes can raise `FilletError`, or keep a tiny tunnel
 - opposite fillets that touch exactly (`r` is half the thickness) can leave tunnels too small to see
 - an `r` that does not fit raises `FilletError`. on `manifold` two fillets that need the same space do too, and the ball rolls

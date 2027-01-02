@@ -794,6 +794,8 @@ class Walk:
         self.rims, self.tris = [], []
         self.around = self.trace = None
         self.parts, self.beside = {}, {}
+        a, b, c = net.P[net.T].transpose(1, 0, 2)
+        self.corner = a, b-a, c-a, np.cross(b-a, c-a)
 
     def point(self, p):
         """The number of a vertex, which may be there already"""
@@ -853,19 +855,18 @@ class Walk:
         roll = Roll(r, sign, sides, Side(net, others) if others else None, self.turn*r)
         order = sorted(path, key=lambda h: -np.linalg.norm(net.P[net.end[h]] - net.P[net.start[h]]))
         for h in order[:40]:
-            p, t = (net.P[net.start[h]] + net.P[net.end[h]])/2, net.way(h)
-            na, nb = net.n[h//3], net.n[int(net.twin[h])//3]
-            roll.at = None
-            try: found = roll.rest(p + sign*r*(na+nb)/max(1 + na @ nb, 1e-9), t)
-            except FilletError: continue
-            if found and not roll.blocked(found[0]): break
-        else: raise FilletError(f'r={r:g} does not fit anywhere along the edge at {_at(p)}')
-        s = roll.station(*found, t)
+            found = self.start(roll, h)
+            if found: break
+        else: raise FilletError(f'r={r:g} does not fit anywhere along the edge at {_at((net.P[net.start[h]] + net.P[net.end[h]])/2)}')
+        p, s = (net.P[net.start[h]] + net.P[net.end[h]])/2, roll.station(*found, net.way(h))
         if closed:
             out, why = roll.go(s, lambda c: -1, s)
             if why == 'pinch': raise Pinch(self.vertex(path, out[-1].a))
             if why != 'closed': raise FilletError(f'the ball does not come round the edge at {_at(p)}')
-            return sign, [x for x in self.onto(out, sides) if not getattr(x, 'skip', False)], beyond
+            out = [x for x in self.onto(out, sides) if not getattr(x, 'skip', False)]
+            lost = self.slips(path, out, whole)
+            if lost is not None: raise FilletError(f'the wall at {_at(lost)} is too thin for a ball of {r:g}, which goes on along another edge')
+            return sign, out, beyond
         ends = []
         for end, first in (0, s.back()), (1, s):
             h = path[-1] if end else int(net.twin[path[0]])
@@ -889,6 +890,57 @@ class Walk:
             if not end: roll.sides = roll.sides[::-1]; roll.at = None
             ends.append(self.onto([x for x in out if not getattr(x, 'skip', False)], sides if end else sides[::-1]))
         return sign, [turned_back(x) for x in ends[0][:0:-1]] + ends[1], beyond
+
+    def start(self, roll, h):
+        """The ball at rest beside the middle of an edge, as its centre and contacts, or None if it does not fit there"""
+        net = self.net
+        p, na, nb = (net.P[net.start[h]] + net.P[net.end[h]])/2, net.n[h//3], net.n[int(net.twin[h])//3]
+        roll.at = None
+        try: found = roll.rest(p + roll.sign*self.r*(na+nb)/max(1 + na @ nb, 1e-9), net.way(h))
+        except FilletError: return None
+        return found if found and not roll.blocked(found[0]) else None
+
+    def slips(self, path, stations, whole):
+        """
+        Where a wall is thinner than the ball, it can slip over to the edge on the other side, and come home along that one.
+        Then it leaves out some of its own edges, and is where it would be for edges of another run. Gives a place on an edge
+        that it left out
+        """
+        net = self.net
+        if len(self.graph.runs) < 2: return None
+        at = [x for s in stations for x in ([s, s.turn] if s.turn is not None else [s])]
+        c, t = np.array([s.c for s in at]), np.array([s.t for s in at])
+        out = np.array([s.a + s.b for s in at]) - 2*c       # from the ball to its edge
+        for h in path:
+            e = (net.P[net.start[h]] + net.P[net.end[h]])/2
+            w = e - c
+            ahead = _dot(w, t) > 0
+            by = np.flatnonzero((ahead != np.roll(ahead, -1)) & (_dot(w, out) > 0))
+            if not any(self.clear(c[i], e) for i in by[np.argsort(_dot(w[by], w[by]))[:5]]): break
+        else: return None
+        d = np.roll(c, -1, 0) - c
+        for other, closed in self.graph.runs:
+            if other is path or net.convex[other[0]] != net.convex[path[0]]: continue
+            sides, others, _ = sides_of(net, self.graph, other, closed, whole)
+            roll = Roll(self.r, -1 if net.convex[path[0]] else 1, [Side(net, x) for x in sides], Side(net, others) if others else None, self.turn*self.r)
+            for h in other:
+                found = self.start(roll, h)
+                if not found: continue
+                w = found[0] - c
+                w = w - np.clip(_dot(w, d)/np.maximum(_dot(d, d), 1e-300), 0, 1)[:, None]*d
+                if _dot(w, w).min() < (.01*self.r)**2: return e
+        return None
+
+    def clear(self, p, q):
+        """Whether no triangle is between two points, the second of which is on the surface"""
+        a, u, v, n = self.corner
+        d, w = q-p, p-a
+        down = n @ d
+        with np.errstate(all='ignore'):
+            x = -_dot(w, n)/down
+            m = np.cross(w, d)
+            y, z = -_dot(m, v)/down, _dot(m, u)/down
+            return not ((x > 1e-6) & (x < .999) & (y > 0) & (z > 0) & (y + z < 1)).any()
 
     def vertex(self, path, p):
         """The corner along the edges that is next to a point"""
