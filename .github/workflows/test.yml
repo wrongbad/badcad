@@ -1,10 +1,8 @@
-# Runs the tests on every pull request, and on what lands in main
+# Runs the tests when started by hand, from the Actions tab. release.yml runs them before it publishes.
 name: test
 
 on:
-  pull_request:
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
