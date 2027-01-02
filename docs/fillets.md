@@ -93,12 +93,22 @@ knob  = cube(14, 12, 1.5, center=True).align(zmin=0)
 blade = polygon([(-16, -1.5), (16, 0), (-16, 1.5)]).extrude(12)
 globe = sphere(d=32, fn=96)
 peg   = cube(12, 10, 24, center=True).move(z=14)
+
+drum  = cylinder(d=24, h=24, center=True).rotate(x=90)
+brick = cube(26, 20, 16, center=True).rotate(8, -35, 6).move(-12, -8, 8)
+odd   = drum + brick
+ell   = cube(40, 30, 8) + cube(8, 30, 30)
 ```
 
 | lower than the ball | a blade | a square peg on a ball |
 |---|---|---|
 | ![low block](../img/fillets/low.png) | ![blade](../img/fillets/knife.png) | ![peg on a ball](../img/fillets/globe.png) |
 | `(plate + knob).fillet(plate.faces.top & knob.faces, 3)` | `(plate + blade).fillet(plate.faces.top & blade.faces.side, 2.5)` | `(globe + peg).fillet(globe.faces & peg.faces, 2.5)` |
+
+| a box off the end of a drum | the same as a chamfer | two blocks that lie flush, all edges |
+|---|---|---|
+| ![box and drum](../img/fillets/odd.png) | ![box and drum](../img/fillets/oddchamfer.png) | ![L of two blocks](../img/fillets/ell.png) |
+| `odd.fillet(drum.faces & brick.faces, 2.5)` | `odd.chamfer(drum.faces & brick.faces, 2)` | `ell.fillet(ell.faces.sharp(), 2.5)` |
 
 ## round faces
 
