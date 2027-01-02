@@ -9,7 +9,7 @@ a miter. At a node the pipes are joined by a patch. Then the strips and patches 
 Nothing here asks what kind of shape it is. Inside or outside is only the sign of an edge.
 """
 import numpy as np
-from manifold3d import Error, get_circular_segments, triangulate
+from manifold3d import Error, Manifold, get_circular_segments, triangulate
 
 from . import names as _names
 from .names import FilletError
@@ -1534,7 +1534,10 @@ class Walk:
         self.tris = fresh
         m, table = _names.stitched(net.s, self.part.names, V, np.array(tris + self.tris), np.array(parent, int), self.kind)
         if m.status() != Error.NoError: raise FilletError(f'the new faces do not close: {m.status().name}, {self.holes(tris + self.tris, V)}')
-        return _solid(m, table)
+        # where the ball only just cuts through a wall, along a line, slivers can be left on that line
+        whole = m.decompose()
+        solid = [x for x in whole if abs(x.volume()) > 1e-6*r**3]
+        return _solid(Manifold.compose(solid) if 0 < len(solid) < len(whole) else m, table)
 
     def holes(self, tris, V):
         t = np.array(tris)

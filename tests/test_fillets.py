@@ -385,8 +385,20 @@ def test_a_wall_thinner_than_the_ball(wide, turn, lean, fits, most):
     hole = cube(wide, wide, 60, center=True).rotate(z=turn).rotate(y=lean)
     part, mouths = rod - hole, rod.faces.side & hole.faces
     new = part.fillet(mouths, fits)
-    assert sum(x.volume() > 1e-3 for x in new.manifold.decompose()) == 1
+    assert len(new.manifold.decompose()) == 1
     with pytest.raises(FilletError, match=f'too thin for a ball.*largest radius that fits there is about {most}'): part.fillet(mouths, 2.5)
+
+@pytest.mark.parametrize('wide, turn, lean, r', [(13, 30, 25, 1.1), (13, 30, 25, 1.5), (14, 45, 0, 1), (14, 45, 30, 1)])
+def test_no_loose_slivers(wide, turn, lean, r):
+    """Where the ball only just cuts through the wall, it left pieces without a volume along that line"""
+    rod = cylinder(d=24, h=44, center=True).rotate(x=90)
+    hole = cube(wide, wide, 60, center=True).rotate(z=turn).rotate(y=lean)
+    part = rod - hole
+    new = part.fillet(rod.faces.side & hole.faces, r)
+    assert len(new.manifold.decompose()) == 1 and new.manifold.genus() == part.manifold.genus() == 1
+    assert 0 < part.volume() - new.volume() < .05*part.volume()
+    again = new.fillet(new.faces.top & new.faces.side, 1)     # the faces still go by their names
+    assert again.volume() < new.volume()
 
 def test_fillets_that_just_touch():
     for box in cube(40, 30, 20), cube(30, 20, 20):
