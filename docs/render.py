@@ -56,6 +56,7 @@ TILES = {
     'slot': dict(tilt=45), 'stone': {}, 'ball': {}, 'low': {}, 'knife': dict(turn=-60), 'globe': {},
     'chamferpocket': dict(tilt=35), 'chamfercross': {}, 'chamfertilted': {},
     **{k: dict(turn=12, tilt=25) for k in ('odd', 'oddchamfer')}, 'ell': dict(turn=35),
+    **{k: dict(turn=100, tilt=20) for k in ('crack', 'crack2', 'crack4')},
     'howball': {}, 'howpipes': {}, 'howfillet': {},
 }
 

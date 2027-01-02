@@ -97,6 +97,8 @@ peg   = cube(12, 10, 24, center=True).move(z=14)
 drum  = cylinder(d=24, h=24, center=True).rotate(x=90)
 brick = cube(26, 20, 16, center=True).rotate(8, -35, 6).move(-12, -8, 8)
 odd   = drum + brick
+tilt  = cube(26, 20, 16, center=True).rotate(13, 18, 41).move(-14, -13, 11)
+crack = drum + tilt         # a corner of the box hangs over the drum
 ell   = cube(40, 30, 8) + cube(8, 30, 30)
 ```
 
@@ -109,6 +111,14 @@ ell   = cube(40, 30, 8) + cube(8, 30, 30)
 |---|---|---|
 | ![box and drum](../img/fillets/odd.png) | ![box and drum](../img/fillets/oddchamfer.png) | ![L of two blocks](../img/fillets/ell.png) |
 | `odd.fillet(drum.faces & brick.faces, 2.5)` | `odd.chamfer(drum.faces & brick.faces, 2)` | `ell.fillet(ell.faces.sharp(), 2.5)` |
+
+Here a corner of the box hangs over the drum, and the ball is too big for the crack between them. So it rests on the edge
+of the box instead of its face.
+
+| a narrow crack | a ball that fits only in part | a ball that is wider than the crack |
+|---|---|---|
+| ![crack](../img/fillets/crack.png) | ![filled crack](../img/fillets/crack2.png) | ![filled crack](../img/fillets/crack4.png) |
+| `crack` | `crack.fillet(drum.faces & tilt.faces, 2.5)` | `crack.fillet(drum.faces & tilt.faces, 4)` |
 
 ## round faces
 

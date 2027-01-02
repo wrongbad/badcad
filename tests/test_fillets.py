@@ -400,6 +400,17 @@ def test_no_loose_slivers(wide, turn, lean, r):
     again = new.fillet(new.faces.top & new.faces.side, 1)     # the faces still go by their names
     assert again.volume() < new.volume()
 
+@pytest.mark.parametrize('turns, at', [((13, 18, 41), (-14, -13, 11)), ((2, 28, 41), (-13.7, -6.3, 10)), ((-3, -11, -33), (-9.1, -13.9, 8))])
+def test_a_crack_narrower_than_the_ball(turns, at):
+    """A corner of the box hangs over the drum, so the ball rests on the edge of the box instead of its face"""
+    drum = cylinder(d=24, h=24, center=True).rotate(x=90)
+    box = cube(26, 20, 16, center=True).rotate(*turns).move(*at)
+    part = drum + box
+    for r in (1.5, 2.5, 4):
+        new = rounded(part, drum.faces & box.faces, r, fn=0)
+        no_fins(new, r, .03)
+        assert ball_fits(part, new, r) < 1e-3
+
 def test_fillets_that_just_touch():
     for box in cube(40, 30, 20), cube(30, 20, 20):
         for fn in (16, 32, 64): rounded(box, box.faces.sharp(), 10, fn=fn)
