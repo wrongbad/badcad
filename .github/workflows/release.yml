@@ -45,7 +45,7 @@ jobs:
         run: |
           sed -i -E \
             -e "s#\]\(img/#](https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$TAG/img/#g" \
-            -e "s#\]\(docs/#](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/docs/#g" README.md
+            -e "s#\]\((docs|examples)/#](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/\1/#g" README.md
       - run: python -m pip install build twine
       - run: python -m build
       - run: python -m twine check --strict dist/*

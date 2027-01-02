@@ -13,7 +13,7 @@ the cleanest and most pythonic cad sdk - objects and their parts are just values
 >
 > make me a beautiful little product demo video of it running and coming apart, and an interactive 3d model i can explore.
 
-[![a cutaway inline-four runs, shows its valve train and crankshaft, then comes apart and reassembles](img/inline_four.webp)](docs/inline_four.py)
+[![a cutaway inline-four runs, shows its valve train and crankshaft, then comes apart and reassembles](img/inline_four.webp)](examples/inline_four.py)
 
 # quick look
 
