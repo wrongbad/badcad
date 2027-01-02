@@ -13,8 +13,8 @@ Try `python -m badcad.docs --short`. If badcad is missing, install it into the p
 or into a new venv if there is none:
 
 ```bash
-python -m pip install "badcad>=0.2.2"                # STL and 3MF
-python -m pip install "badcad[opencascade]>=0.2.2"   # also STEP
+python -m pip install "badcad>=0.2.3"                # STL and 3MF
+python -m pip install "badcad[opencascade]>=0.2.3"   # also STEP
 ```
 
 The installed version documents its own API:

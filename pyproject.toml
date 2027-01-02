@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "badcad"
-version = "0.2.2"
+version = "0.2.3"
 description = "pythonic vibe-cad for agents and humans"
 readme = "README.md"
 license = "MIT"
@@ -27,6 +27,7 @@ all = ["badcad[test,jupyter,svg,opencascade]"]
 [project.urls]
 Homepage = "https://github.com/wrongbad/badcad"
 Documentation = "https://github.com/wrongbad/badcad#api-reference"
+Changelog = "https://github.com/wrongbad/badcad/blob/main/CHANGELOG.md"
 
 [tool.setuptools.packages.find]
 include = ["badcad*"]
