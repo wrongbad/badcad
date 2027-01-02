@@ -511,6 +511,21 @@ def test_chamfer_of_uneven_corners():
     flattened(*crumpled(2.5, 48, 40, .5), 2)
 
 
+def test_chamfers_leave_no_points_or_dents():
+    """A part that bulges out everywhere still does with all its edges cut off, however uneven its corners are"""
+    stone = [(20, 2, 0), (4, 20, 0), (-18, 9, 0), (-14, -16, 0), (11, -17, 0), (13, 3, 15), (-3, 11, 18), (-8, -8, 13)]
+    shapes = [stone]
+    for seed in range(4):
+        rng = np.random.default_rng(seed)
+        a = (np.arange(3 + seed) + rng.uniform(-.2, .2, 3 + seed))*2*np.pi/(3 + seed)
+        shapes.append([(*(rng.uniform(-6, 6, 2)), 20), *np.c_[25*np.cos(a), 25*np.sin(a), 0*a].tolist()])
+    for points in shapes:
+        part = Solid(Manifold.hull_points(np.array(points, float))).as_original()
+        for turn in (0, 0, 0), (20, 30, 40):
+            turned = part.rotate(*turn)
+            new = no_fins(flattened(turned, turned.faces.sharp(5), 1.5, sharp=5), 1.5)
+            assert (new.manifold.hull() - new.manifold).volume() < 1e-6
+
 def test_chamfer_reaches_no_further_into_sharp_corners():
     """Round a wedge, as a foot or as a hole, the flat is as wide at the corners as along the walls, however sharp they are"""
     plate, round_ = cube(80, 80, 8, center=True), cylinder(r=20, h=60, center=True).rotate(x=90)

@@ -157,17 +157,25 @@ def join(walk, nodes, pipes):
                     changed = True
         if not changed and not more: break
     if not gone: seams = {x: Seam(walk, where, x, gone, full) for x in where}
+    upto = {}       # the place where each rim of a pipe ends at a node, as it comes there
     for n, pipe in enumerate(pipes):
         if n in gone:
             if not any(x[0] not in gone and n in seams[x].via for x in seams): raise FilletError(f'there is no room along {walk.named(n)}')
             pipe.stations = []
             continue
+        whole = {end: pipe.to(end) for end in (1, 2)}
         pipe.cut(back.get((n, 1), 0.), back.get((n, 2), 0.), walk.r)
+        for end in (1, 2):
+            if (n, end) not in where: continue
+            at = full[n] - back[n, end]
+            left = next(x.stop for x in seams.values() if x.last == (n, end))
+            upto[n, end] = [at, at]
+            if walk.flat: pipe.put(end, slanted(pipe.to(end), whole[end], upto[n, end], (left, seams[n, end].start)))
     for x in list(seams):
         if x not in seams: continue
         loop = [seams.pop(x)]
         while loop[-1].last != x: loop.append(seams.pop(loop[-1].last))
-        fill(walk, loop, pipes, back, full)
+        fill(walk, loop, pipes, upto)
 
 
 class Seam:
@@ -282,12 +290,35 @@ def curve(walk, s, n, tris, v):
     if on: return [line(t) for t in ts], [on]*(len(ts)-1)
     return over(walk, tris, v, line, ts, s.fb, n.fa)
 
-def fill(walk, loop, pipes, back, full):
+def slanted(stations, whole, upto, goals):
+    """A flat ends where its rims meet those of the next ones, and that may be farther on one side. Its other rim stays in place"""
+    last = stations[-1]
+    for side, goal in enumerate(goals):
+        if goal is None or goal < upto[side] + 1e-7: continue
+        name, rim = 'ab'[side], rim_of(whole, side)
+        points, facets = piece(rim, upto[side], goal, getattr(last, name), crossed_at(rim, goal))
+        for q, on, more in zip(points[1:], facets, facets[1:] + [None]):
+            new = Station(last.c, last.a, last.b, last.fa, last.fb, last.t)
+            setattr(new, name, q)
+            setattr(new, 'f'+name, on | more if more else on)
+            stations = stations + [new]
+            last = new
+        upto[side] = goal
+    return stations
+
+def crossed_at(rim, place):
+    """The point at some place on a rim"""
+    points = rim[0][::-1]
+    i = min((k for k in range(len(points)-1) if points[k+1][1] >= place - 1e-9), default=len(points)-2)
+    (p, x), (q, y) = points[i:i+2]
+    return p + (q-p)*min(max((place-x)/max(y-x, 1e-300), 0), 1)
+
+def fill(walk, loop, pipes, upto):
     """The patch inside some seams and the pipes between them"""
     r, net = walk.r, walk.net
     def end(x):
         pipe = pipes[x[0]]
-        return (pipe.stations[-1] if x[1] == 2 else turned_back(pipe.stations[0])), full[x[0]] - back[x]
+        return (pipe.stations[-1] if x[1] == 2 else turned_back(pipe.stations[0])), upto[x]
     boundary, normals = [], []
     def put(points, ns):
         for p, n in zip(points, ns):
@@ -299,7 +330,8 @@ def fill(walk, loop, pipes, back, full):
     for seam, sign, (s, place) in zip(loop, signs, ends):
         q, _, _ = walk.arc(s)      # from a to b as it comes, so counterclockwise round the node
         put(q, sign*(s.c - q)/r)
-        line, ons, smooth = seam.line(walk, (s, place), end(seam.last))
+        n, there = end(seam.last)
+        line, ons, smooth = seam.line(walk, (s, place[1]), (n, there[0]))
         points, facets = [line[0]], []
         for a, b, on, x in zip(line, line[1:], ons, smooth):
             m = max(1, int(np.ceil(np.linalg.norm(b-a)/(walk.turn*r)))) if x and not walk.flat else 1
@@ -312,7 +344,7 @@ def fill(walk, loop, pipes, back, full):
     if len(boundary) < 3: return
     boundary, normals = np.array(boundary), np.array(normals)
     ball = not walk.flat and len(set(signs)) == 1 and not any(x.via for x in loop) and all(x.start is not None for x in loop) and all(np.linalg.norm(x.corner - loop[0].corner) < 1e-5*r for x in loop)
-    if walk.flat: points, tris = flat(boundary, r)
+    if walk.flat: points, tris = flat(boundary, r, -signs[0] if len(set(signs)) == 1 else 0)
     elif ball: points, tris = sphere(boundary, loop[0].corner, r)
     else: points, tris = patch(boundary, normals, r)
     ids = [walk.point(p) for p in points]
@@ -372,8 +404,11 @@ def rings(P, n, m):
             tris += [(a, b, b+n), (a, b+n, a+n)] if one < two*(1 + 1e-9*((i+k) % 2 or -1)) else [(a, b, a+n), (b, b+n, a+n)]
     return tris + [((m-1)*n + i, (m-1)*n + (i+1) % n, m*n) for i in range(n)]
 
-def flat(loop, r):
-    """Triangles for a loop that is about flat. What is in the middle of a straight piece of it does not change them"""
+def flat(loop, r, out=0):
+    """
+    Triangles for a loop that is about flat. What is in the middle of a straight piece of it does not change them. With
+    `out`, they bulge out (1) or in (-1) everywhere, as where only outside edges meet, or only inside ones
+    """
     from manifold3d import triangulate
     n = len(loop)
     bend = [np.linalg.norm(np.cross(loop[i]-loop[i-1], _unit(loop[(i+1) % n]-loop[i-1]))) > 1e-6*r for i in range(n)]
@@ -393,12 +428,13 @@ def flat(loop, r):
         mid = (far[:, None]*x).sum(0)/far.sum()
         c = q - [mid @ u, mid @ np.cross(axis, u)]
         d = np.roll(c, -1, 0)
-        if abs(x @ axis).max() > 1e-6*r and (c[:, 0]*d[:, 1] - c[:, 1]*d[:, 0] > 1e-6*r*r).all():
+        if abs(x @ axis).max() > 1e-6*r and out: tris = bulged(P, q, tris, out, r)
+        elif abs(x @ axis).max() > 1e-6*r and (c[:, 0]*d[:, 1] - c[:, 1]*d[:, 0] > 1e-6*r*r).all():
             loop, bend = np.vstack((loop, P.mean(0) + mid)), bend + [True]
             k = len(ids)
             ids.append(n)
             tris = [(i, (i+1) % k, k) for i in range(k)]
-    out, todo = [], [tuple(ids[i] for i in t) for t in tris]
+    done, todo = [], [tuple(ids[i] for i in t) for t in tris]
     while todo:
         t = todo.pop()
         for a, b, c in (t, t[1:] + t[:1], t[2:] + t[:2]):
@@ -412,8 +448,24 @@ def flat(loop, r):
                 line = [a, *between, b]
                 todo += [(x, y, c) for x, y in zip(line, line[1:])]
                 break
-        else: out.append(t)
-    return loop, out
+        else: done.append(t)
+    return loop, done
+
+def bulged(P, q, tris, out, r):
+    """Turns the lines between two triangles that fold the wrong way, until there is none. q: the points in the plane"""
+    tris = [tuple(t) for t in tris]
+    area = lambda a, b, c: (q[b][0]-q[a][0])*(q[c][1]-q[a][1]) - (q[b][1]-q[a][1])*(q[c][0]-q[a][0])
+    for _ in range(len(P)**2):
+        across = {(t[i], t[(i+1) % 3]): (t, t[(i+2) % 3]) for t in tris for i in range(3)}
+        for (a, b), (t, c) in across.items():
+            if (b, a) not in across: continue
+            other, d = across[b, a]
+            high = np.cross(P[b]-P[a], P[c]-P[a]) @ (P[d]-P[a])     # where d is, over the triangle
+            if high*out > 1e-9*r**3 and area(a, d, c) > 1e-9*r*r and area(d, b, c) > 1e-9*r*r:
+                tris = [x for x in tris if x not in (t, other)] + [(a, d, c), (d, b, c)]
+                break
+        else: break
+    return tris
 
 def sphere(loop, c, r):
     d = (loop - c)/r

@@ -231,7 +231,6 @@ with `miter_limit=2` those under 60° stay round. the [readme](../README.md#fill
   and `join_type='miter'` may do
 - where edges meet at very sharp angles, more so with outside and inside edges at one corner, you may get a `FilletError`. a
   smaller `r` can help
-- at an uneven corner a chamfer can leave a small point between its flats, where a saw would have taken it off
 - where the ball is larger than a wall is thick, it can't pass, and you get a `FilletError`. for a long wall, `r`
   can be up to half of its thickness
 - strongly crumpled meshes can raise `FilletError`, or keep a tiny tunnel
@@ -273,7 +272,8 @@ a call comes down to a list of edges, with a size on each side. that list is a g
    place. all other triangles keep their face names. the new ones are `fillet` or `chamfer`
 
 the patch is part of the ball if all pipes end at the same ball, as at the corner of a box. else it is the smooth sheet that
-bends least, and comes in level with the strips and faces round it. between the flats of chamfers it is made of plain triangles
+bends least, and comes in level with the strips and faces round it. between the flats of chamfers it is made of
+plain triangles, without dents if all edges are outside ones
 
 ### why like this
 
