@@ -52,6 +52,10 @@ TILES = {
     'crumpled': dict(turn=30, tilt=20, at=(7, 0, 0), span=42),
     'sharp30': dict(tilt=35), 'sharp50': dict(tilt=35), 'chamferbox': {}, 'chamferpyramid': dict(tilt=35),
     'uneven': {}, 'skirt': dict(tilt=22), 'widetop': {},
+    'island': {}, 'pocketall': dict(tilt=35), 'cross': {}, 'star': dict(tilt=35), 'steps': dict(turn=130, tilt=35), 'tilted': {},
+    'slot': dict(tilt=45), 'stone': {}, 'ball': {}, 'low': {}, 'knife': dict(turn=-60), 'globe': {},
+    'chamferpocket': dict(tilt=35), 'chamfercross': {}, 'chamfertilted': {},
+    'howball': {}, 'howpipes': {}, 'howfillet': {},
 }
 
 

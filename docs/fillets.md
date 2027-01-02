@@ -39,6 +39,67 @@ pyramid = hull_points([(25, 2, 0), (3, 24, 0), (-22, 8, 0), (-15, -21, 0), (12, 
 | ![foot of a block](../img/fillets/block.png) | ![two radii](../img/fillets/radii.png) | ![pyramid](../img/fillets/pyramid.png) |
 | `step.fillet(foot, 4)` | `box.fillet(f.top & f.front, 3).fillet(f.top & f.left, 8)` | `pyramid.fillet(pyramid.faces.sharp(), 2)` |
 
+## all edges at once
+
+inside and outside edges can go in one call, also where they share a corner. there, a smooth patch goes over from one to the
+other
+
+```py
+plate  = cube(44, 40, 6, center=True).align(zmax=0)
+block  = cube(16, 12, 14, center=True).align(zmin=0)
+island = plate + block
+around = plate.faces.top & block.faces | island.faces(block.faces).sharp()
+
+pocket = cube(40, 30, 20) - cube(22, 16, 12).move(9, 7, 8)
+
+arm    = cube(36, 10, 10, center=True)
+cross  = arm + arm.rotate(z=90) + arm.rotate(y=90)
+
+t      = np.arange(10) * np.pi/5
+d      = np.where(np.arange(10) % 2, 8, 16)
+star   = plate + polygon(np.stack([d * np.cos(t), d * np.sin(t)], axis=1)).extrude(9)
+
+steps  = cube(28, 24, 10) + cube(18, 16, 20).move(-3, -3, 3) - cube(14, 12, 20).move(18, 15, 6)
+
+slab, bar = cube(34, 26, 8, center=True), cube(12, 10, 34, center=True).rotate(20, 25, 30)
+tilted = slab + bar
+slot   = slab - bar
+
+stone  = hull_points([(20, 2, 0), (4, 20, 0), (-18, 9, 0), (-14, -16, 0), (11, -17, 0), (13, 3, 15), (-3, 11, 18), (-8, -8, 13)])
+die    = cube(20, 20, 20)
+```
+
+| a block, its foot and its edges | a pocket | three bars, six edges at a corner |
+|---|---|---|
+| ![block on a plate](../img/fillets/island.png) | ![pocket](../img/fillets/pocketall.png) | ![cross](../img/fillets/cross.png) |
+| `island.fillet(around, 2.5)` | `pocket.fillet(pocket.faces.sharp(), 2)` | `cross.fillet(cross.faces.sharp(), 2.5)` |
+
+| a star on a plate | steps, with corners close together | a tilted bar through a slab |
+|---|---|---|
+| ![star](../img/fillets/star.png) | ![steps](../img/fillets/steps.png) | ![tilted bar](../img/fillets/tilted.png) |
+| `star.fillet(star.faces.sharp(), 1.5)` | `steps.fillet(steps.faces.sharp(), 1.2)` | `tilted.fillet(tilted.faces.sharp(), 1.2)` |
+
+| a tilted slot | a stone | `r` is half of the cube |
+|---|---|---|
+| ![tilted slot](../img/fillets/slot.png) | ![stone](../img/fillets/stone.png) | ![cube to ball](../img/fillets/ball.png) |
+| `slot.fillet(slot.faces.sharp(), 1.2)` | `stone.fillet(stone.faces.sharp(5), 2, sharp=5)` | `die.fillet(die.faces.sharp(), 10)` |
+
+## round the corner
+
+the ball does not stop where a wall ends. it turns round the corner, and goes on along the next wall
+
+```py
+knob  = cube(14, 12, 1.5, center=True).align(zmin=0)
+blade = polygon([(-16, -1.5), (16, 0), (-16, 1.5)]).extrude(12)
+globe = sphere(d=32, fn=96)
+peg   = cube(12, 10, 24, center=True).move(z=14)
+```
+
+| lower than the ball | a blade | a square peg on a ball |
+|---|---|---|
+| ![low block](../img/fillets/low.png) | ![blade](../img/fillets/knife.png) | ![peg on a ball](../img/fillets/globe.png) |
+| `(plate + knob).fillet(plate.faces.top & knob.faces, 3)` | `(plate + blade).fillet(plate.faces.top & blade.faces.side, 2.5)` | `(globe + peg).fillet(globe.faces & peg.faces, 2.5)` |
+
 ## round faces
 
 ```py
@@ -132,6 +193,11 @@ post = cylinder(d=20, h=16, fn=8)
 | ![box](../img/fillets/chamferbox.png) | ![pipes](../img/fillets/chamferpipes.png) | ![pyramid](../img/fillets/chamferpyramid.png) |
 | `box.chamfer(f.sharp(), 4)` | `(pipe + b20).chamfer(pipe.faces & b20.faces, 4)` | `pyramid.chamfer(pyramid.faces.sharp(), 2)` |
 
+| inside and outside edges | six edges at a corner | a tilted bar |
+|---|---|---|
+| ![pocket](../img/fillets/chamferpocket.png) | ![cross](../img/fillets/chamfercross.png) | ![tilted bar](../img/fillets/chamfertilted.png) |
+| `pocket.chamfer(pocket.faces.sharp(), 2)` | `cross.chamfer(cross.faces.sharp(), 2)` | `tilted.chamfer(tilted.faces.sharp(), 1.2)` |
+
 a chamfer cuts back by the same distance on both faces, whatever their angle. with `@`, each side can have its own size:
 `f.top @ 12` is 12 across the top, measured from its edges
 
@@ -163,8 +229,69 @@ with `miter_limit=2` those under 60° stay round. the [readme](../README.md#fill
 
 - on `opencascade`, a chamfer only turns round a corner where the walls stand square on a flat face. else it raises `FilletError`,
   and `join_type='miter'` may do
+- where edges meet at very sharp angles, more so with outside and inside edges at one corner, you may get a `FilletError`. a
+  smaller `r` can help
+- at an uneven corner a chamfer can leave a small point between its flats, where a saw would have taken it off
+- `manifold` does not check how thick a wall is. where a round wall is a lot thinner than the ball, `r` can cut through it
 - strongly crumpled meshes can raise `FilletError`, or keep a tiny tunnel
 - opposite fillets that touch exactly (`r` is half the thickness) can leave tunnels too small to see
 - an `r` that does not fit raises `FilletError`. on `manifold` two fillets that need the same space do too, and the ball rolls
   on the flats of the mesh, so a round post takes a bit less than its radius. the message names the largest `r` that fits
 - `r` well above the size of the part gets less exact, and not always with a warning. compare `volume()` and `bounding_box()`
+
+## how it works
+
+this is about the `manifold` engine. `opencascade` has its own fillets, and badcad only calls them
+
+```py
+ground = cube(40, 30, 6)
+tower  = cube(16, 12, 14).move(12, 9, 0)
+joint  = ground + tower
+seam   = ground.faces.top & tower.faces
+
+rolls  = [sphere(r=4).move(x, y, 10) for x, y in ((12, 5), (28, 5), (32, 9), (32, 21), (28, 25), (12, 25), (8, 21), (8, 9))]
+pipes  = [rolls[i].hull(rolls[i+1]) for i in (0, 2, 4, 6)]
+```
+
+| a ball touches both faces | each edge has its pipe | what the pipes leave is the fillet |
+|---|---|---|
+| ![ball in a corner](../img/fillets/howball.png) | ![pipes along the edges](../img/fillets/howpipes.png) | ![fillet](../img/fillets/howfillet.png) |
+| `joint + rolls[1]` | `joint + sum(pipes[1:], pipes[0])` | `joint.fillet(seam, 4)` |
+
+a call comes down to a list of edges, with a size on each side. that list is a graph, and everything else is a walk over it:
+
+1. **the graph.** the edges are lines of the mesh. where exactly two of them go on as one, both inside or both outside, they
+   are one run. where edges end, branch, or change between inside and outside, there is a node
+2. **halfpipes.** along each run, a ball rolls over the triangles on the two sides. its two contacts draw the rims, and between
+   the rims it leaves a strip of a pipe. at a bend, two strips meet in a miter, or the ball turns round a corner and leaves a
+   piece of itself. a chamfer needs no ball, since you give it the two distances: its rims are that far from the edge, measured
+   over the mesh
+3. **nodes.** at a node, the pipes are cut back to where their rims cross. if they don't cross, a curve over the face joins
+   them. inside of that, there is a patch. if the cuts at both ends take all of a short pipe, its two nodes share one patch
+4. **sewing.** the rims are cut into the old faces, what was between them is dropped, and the strips and patches go in its
+   place. all other triangles keep their face names. the new ones are `fillet` or `chamfer`
+
+the patch is part of the ball if all pipes end at the same ball, as at the corner of a box. else it is the smooth sheet that
+bends least, and comes in level with the strips and faces round it. between the flats of chamfers it is made of plain triangles
+
+### why like this
+
+**one way for all shapes.** nothing asks if this is a box, a hole or a pipe, or how many edges meet. inside or outside is only
+a sign: on which side of the edge the ball is. so what works for the star also works for the stone
+
+**the mesh is the truth.** the ball rolls on the flats that are there, not on the cylinder that they stand for. so there is no
+guessing of curves, and a crumpled mesh is no special case. but a post with 64 flats is a bit thinner than its radius, and a
+ball that would just fit in the real one may not fit in the mesh. use a higher `fn`, or `opencascade`, if that matters
+
+**no loose tools.** the usual way with meshes is to build a tool for each edge, and to add or cut it. then surfaces that should
+be the same are only almost the same, and that leaves slits, films and crumbs. here the new faces share their points with the
+old ones
+
+**one step for all edges.** at a shared corner the order would matter, if edges were done one by one. and a second fillet would
+have to follow the many slim triangles of the first
+
+**an error, not a guess.** if two pipes need the same piece of a face, which one should win? you can say that better: take a
+smaller `r`, or separate calls. the result is checked too. rims may not cross, and the mesh must be closed
+
+**what you pay.** all this is python and numpy, so an edge with hundreds of bends takes seconds. and the patches where inside
+and outside edges meet are smooth, but there is no ball behind them, so their radius is not exactly `r`
